@@ -1,0 +1,33 @@
+MysticGSI
+Copyright 2024-2026 The MysticGSI Authors (see AUTHORS)
+
+This product includes software developed by The Android Open Source Project
+(tools/extractor/formats/update_metadata.proto, derived from
+system/update_engine; tools/image/mke2fs.conf).
+
+Files under patches/ that were taken from vendor firmware (APKs, shared
+libraries, APEXes and other binaries) remain the property of their
+respective owners and are not covered by the Apache License.
+
+Most of patches/all/ comes from the TrebleDroid project by Pierre-Hugues
+Husson (phh) and contributors: rw-system.sh and the phh init scripts,
+system/phh/, the device overlays under product/overlay/ and
+device_overlay/, and the TrebleApp permissions. Upstream:
+https://github.com/TrebleDroid/device_phh_treble
+https://github.com/TrebleDroid/vendor_hardware_overlay
+https://github.com/TrebleDroid/treble_app
+These are published without a license. They remain the property of their
+authors, are included with credit, and are not covered by the Apache
+License.
+
+tools/bin/*/mkfs.erofs and tools/bin/Windows/AMD64/mkfs.erofs.exe are the
+v1.8.10-251217 release binaries of https://github.com/sekaiacg/erofs-utils,
+a downstream fork of erofs-utils (GPL-2.0-or-later) built with Android's
+fs_config and file_contexts support, as in e2fsdroid. The fork's repository
+hosts their source.
+
+The optional tools/puffpatch helper links puffdiff 0.1.0 (BSD-3-Clause),
+by ril3y, derived from AOSP/ChromiumOS external/puffin:
+https://github.com/ril3y/puffdiff-rs
+https://android.googlesource.com/platform/external/puffin/
+Its dependencies and checksums are pinned in tools/puffpatch/Cargo.lock.
