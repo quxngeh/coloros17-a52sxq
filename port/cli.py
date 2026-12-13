@@ -58,6 +58,14 @@ A52SXQ_PARTITIONS = (
     "my_reserve",
 )
 
+# ColorOS CN widget picker: Quick Glance hosts the launcher's Card Store
+# (Widgets button), and the Intelligent Service Framework renders its cards.
+# Debloated by default; --cn-cards keeps both.
+CN_CARD_PATHS = (
+    "my_stock/app/AssistantScreen",
+    "my_stock/app/CardService",
+)
+
 DEBLOAT_PATHS = (
     # Core/stub removals
     "my_product/app/OplusCamera",
@@ -69,11 +77,9 @@ DEBLOAT_PATHS = (
     # my_stock/priv-app/UMS (com.oplus.pantanal.ums) is kept: it is the Seedling
     # engine ColorOS apps post Live Alerts / fluid cloud cards through.
     "my_product/app/BaiduInput_U_Product",
-    "my_stock/app/AssistantScreen",
     "my_stock/priv-app/GlobalSearch",
     "my_stock/priv-app/Metis",
     "my_stock/app/MCS",
-    "my_stock/app/CardService",
     "my_stock/app/InstantService",
     "my_stock/priv-app/CTAutoRegist",
     "system/system_ext/priv-app/DeepThinker",
@@ -323,6 +329,7 @@ def apply_a52sxq_patches(
     adb_pubkey: str | None = None,
     permissive: bool = False,
     release: bool = False,
+    cn_cards: bool = False,
     log=default_log,
 ) -> tuple[str, str]:
     """Assembles the direct a52sxq stage tree and applies only the verified
@@ -397,7 +404,7 @@ def apply_a52sxq_patches(
         os.makedirs(stage_product)
 
     # 1. Minimal debloat — stock apps/themes/fonts/sounds all preserved.
-    for rel in DEBLOAT_PATHS:
+    for rel in DEBLOAT_PATHS + (() if cn_cards else CN_CARD_PATHS):
         target = os.path.join(stage_system, rel)
         if os.path.isdir(target):
             fsops.rmrf(target)
@@ -1457,6 +1464,12 @@ def main(argv=None) -> int:
         help="hexpatch init to SELinux permissive (debug builds; default is enforcing)",
     )
     parser.add_argument(
+        "--cn-cards",
+        action="store_true",
+        help="keep Quick Glance and the Intelligent Service Framework "
+        "(ColorOS CN widget picker and cards)",
+    )
+    parser.add_argument(
         "--release",
         action="store_true",
         help="public build: ADB off by default (MTP), no debug props; "
@@ -1510,6 +1523,7 @@ def main(argv=None) -> int:
         adb_pubkey=args.adb_pubkey,
         permissive=args.permissive,
         release=args.release,
+        cn_cards=args.cn_cards,
         log=log,
     )
     images_dir = os.path.join(args.work_dir, "images")

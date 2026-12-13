@@ -2550,7 +2550,11 @@ def test_a52sxq_port_constants():
     assert "vendor" in port.A52SXQ_PARTITIONS
     assert "my_product" in port.A52SXQ_PARTITIONS
     assert port.DEBLOAT_PATHS[0] == "my_product/app/OplusCamera"
-    assert len(port.DEBLOAT_PATHS) == 43
+    assert len(port.DEBLOAT_PATHS) == 41
+    assert port.CN_CARD_PATHS == (
+        "my_stock/app/AssistantScreen",
+        "my_stock/app/CardService",
+    )
     # AudioxService retry loop: Samsung lacks effect 41f6c0f4.
     assert "my_product/app/AudioEffectCenter" in port.DEBLOAT_PATHS
     # OPLUS subsystem hub: re-binds the disabled com.heytap.accessory forever.
@@ -2568,11 +2572,9 @@ def test_a52sxq_port_constants():
         "my_product/app/OplusCamera",
         "my_product/priv-app/GooglePlayServicesUpdater",
         "my_product/app/BaiduInput_U_Product",
-        "my_stock/app/AssistantScreen",
         "my_stock/priv-app/GlobalSearch",
         "my_stock/priv-app/Metis",
         "my_stock/app/MCS",
-        "my_stock/app/CardService",
         "my_stock/app/InstantService",
         "my_stock/priv-app/CTAutoRegist",
         "system/system_ext/priv-app/DeepThinker",
@@ -2811,6 +2813,8 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
     camera.mkdir(parents=True)
     bootreg = tmp_path / "unpacked" / "my_stock" / "priv-app" / "OplusBootReg"
     bootreg.mkdir(parents=True)
+    quick_glance = tmp_path / "unpacked" / "my_stock" / "app" / "AssistantScreen"
+    quick_glance.mkdir(parents=True)
 
     work = tmp_path / "work"
     work.mkdir()
@@ -2818,6 +2822,8 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         partition_dirs, str(work), with_aperture=False, log=lambda m: None
     )
 
+    # CN widget picker is debloated unless --cn-cards
+    assert not (Path(stage_system) / "my_stock/app/AssistantScreen").exists()
     staged_perf = Path(stage_system) / "system/system_ext/etc/init/perfservice.rc"
     assert staged_perf.read_text() == service + "    disabled\n" + rest
     assert perf_rc.read_text() == service + rest
@@ -2899,9 +2905,11 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         str(work2),
         with_aperture=False,
         permissive=True,
+        cn_cards=True,
         log=lambda m: None,
     )
     assert "binary.patch_init" in calls
+    assert (work2 / "stage/system/my_stock/app/AssistantScreen").is_dir()
 
 
 def test_a52sxq_build_twrp_zip_allow_oversize(tmp_path):
