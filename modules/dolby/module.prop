@@ -1,0 +1,6 @@
+id=a52sxq_dolby
+name=A52s Dolby Atmos - ColorOS controls
+version=v0.7.3
+versionCode=10
+author=quxng
+description=Samsung DAX, 10-band EQ and native Dolby Atmos Codec2 decoders (eac3-joc, ac4) across all outputs. Run Action after reboot for QS tile.
