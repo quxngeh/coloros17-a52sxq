@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.quxng.a52dax" android:versionCode="17" android:versionName="0.7.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.quxng.a52dax" android:versionCode="19" android:versionName="0.8">
  <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="37"/>
  <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>

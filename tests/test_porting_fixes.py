@@ -5738,3 +5738,136 @@ def test_a52sxq_main_repack_honours_output_path(tmp_path, monkeypatch):
     )
     assert port.main(["--repack-from", "old.zip", "new.zip", "--no-bundle"]) == 0
     assert seen == {"src": "old.zip", "out": "new.zip"}
+
+
+def _dolby_c2_fake_repo(tmp_path):
+    tools = tmp_path / "tools"
+    c2svc = tools / "a52sxq_dolby" / "c2service"
+    c2svc.mkdir(parents=True)
+    (c2svc / "a52sxq-dolby-c2-service").write_bytes(b"svc")
+    (c2svc / "libSecC2ComponentStore.so").write_bytes(b"stub")
+    stock = tmp_path / "a52sxq_stock" / "dolby_c2"
+    (stock / "lib64").mkdir(parents=True)
+    for name in (
+        "libcodec2_soft_eac3dec.so",
+        "libcodec2_soft_ac4dec.so",
+        "libcodec2_soft_common.so",
+        "libdeccfg.so",
+        "libprofileparamstorage.so",
+        "libstagefright_foundation_vendor.so",
+    ):
+        (stock / "lib64" / name).write_bytes(b"lib")
+    (stock / "apex17").mkdir()
+    for name in (
+        "libcodec2_hidl@1.0.so",
+        "libcodec2_hidl@1.1.so",
+        "libcodec2_hidl@1.2.so",
+    ):
+        (stock / "apex17" / name).write_bytes(b"hidl")
+    (stock / "etc").mkdir()
+    (stock / "etc" / "dax3_media_codecs_dolby_audio.xml").write_text(
+        '<?xml version="1.0" ?>\n<!-- license -->\n<Included><Decoders>\n'
+        '<MediaCodec name="c2.dolby.eac3.decoder"><Type name="audio/eac3-joc" />'
+        '</MediaCodec>\n'
+        '<MediaCodec name="c2.dolby.ac4.decoder" type="audio/ac4" />\n'
+        '</Decoders></Included>\n'
+    )
+    return tools
+
+
+def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    from tools.porting.vendors import oplus
+
+    tools = _dolby_c2_fake_repo(tmp_path)
+    monkeypatch.setattr(
+        oplus, "__file__", str(tools / "porting" / "vendors" / "oplus.py")
+    )
+
+    system_image = tmp_path / "system_image"
+    (system_image / "system").mkdir(parents=True)
+    system_ext = tmp_path / "system_ext"
+    system_ext.mkdir()
+    ctx = PatchContext(
+        partition_dirs={
+            "system": str(system_image),
+            "system_ext": str(system_ext),
+        },
+        image_files={},
+        log=lambda m: None,
+    )
+
+    oplus._install_a52sxq_dolby_c2(ctx)
+    oplus._install_a52sxq_dolby_c2(ctx)  # idempotent file_contexts append
+
+    assert (
+        system_ext / "bin" / "a52sxq-dolby-c2-service"
+    ).stat().st_mode & 0o777 == 0o755
+    lib_dir = system_ext / "lib64" / "dolby_c2"
+    assert len(list(lib_dir.iterdir())) == 10
+    for lib in lib_dir.iterdir():
+        assert lib.stat().st_mode & 0o777 == 0o644
+
+    rc = (system_ext / "etc" / "init" / "a52sxq_dolby_c2.rc").read_text()
+    assert rc == (
+        "service a52sxq_dolby_c2 /system_ext/bin/a52sxq-dolby-c2-service\n"
+        "    class main\n"
+        "    user mediacodec\n"
+        "    group camera drmrpc mediadrm\n"
+        "    ioprio rt 4\n"
+        "    task_profiles ProcessCapacityHigh\n"
+    )
+    vintf = (
+        system_ext / "etc" / "vintf" / "manifest" / "a52sxq_dolby_c2.xml"
+    ).read_text()
+    assert "@1.2::IComponentStore/dolby" in vintf
+    assert '<hal format="hidl" max-level="8">' in vintf
+
+    fc = (
+        system_ext / "etc" / "selinux" / "system_ext_file_contexts"
+    ).read_text()
+    assert fc.count("a52sxq-dolby-c2-service") == 1
+    assert "u:object_r:mediaswcodec_exec:s0" in fc
+
+    doc = ET.parse(
+        system_image / "system" / "etc" / "media_codecs_c2.xml"
+    ).getroot()
+    assert doc.tag == "MediaCodecs"
+    codecs = doc.findall("./Decoders/MediaCodec")
+    assert {c.get("name") for c in codecs} == {
+        "c2.dolby.eac3.decoder",
+        "c2.dolby.ac4.decoder",
+    }
+    text = (system_image / "system" / "etc" / "media_codecs_c2.xml").read_text()
+    assert "audio/eac3-joc" in text and "audio/ac4" in text
+
+
+def test_install_a52sxq_dolby_c2_missing_source(tmp_path, monkeypatch):
+    from tools.porting.vendors import oplus
+
+    tools = _dolby_c2_fake_repo(tmp_path)
+    monkeypatch.setattr(
+        oplus, "__file__", str(tools / "porting" / "vendors" / "oplus.py")
+    )
+    (tmp_path / "a52sxq_stock" / "dolby_c2" / "apex17"
+     / "libcodec2_hidl@1.2.so").unlink()
+
+    system_image = tmp_path / "system_image"
+    (system_image / "system").mkdir(parents=True)
+    system_ext = tmp_path / "system_ext"
+    system_ext.mkdir()
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={
+            "system": str(system_image),
+            "system_ext": str(system_ext),
+        },
+        image_files={},
+        log=messages.append,
+    )
+    oplus._install_a52sxq_dolby_c2(ctx)
+
+    assert not list(system_ext.iterdir())
+    assert not list((system_image / "system").iterdir())
+    assert any("Skipping a52sxq Dolby Codec2" in m for m in messages)

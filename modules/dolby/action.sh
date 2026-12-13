@@ -62,15 +62,6 @@ dumpsys media.player 2>/dev/null | grep -iE 'eac3|joc'
 echo 'An effect or codec listing alone does not confirm processing.'
 
 echo '=== Dolby Codec2 ==='
-if pidof a52sxq-dolby-c2-service >/dev/null 2>&1; then
-  echo "c2 service pid: $(pidof a52sxq-dolby-c2-service)"
-else
-  echo 'c2 service not running'
-  fail=1
-fi
-ps -AZ 2>/dev/null | grep a52sxq-dolby-c2 || true
-service list 2>/dev/null | grep IComponentStore || echo 'IComponentStore/default1 not registered'
-dumpsys media.player 2>/dev/null | grep -E 'c2\.dolby\.|audio/eac3-joc|audio/ac4' | head -n 20
-logcat -d -s A52sDolbyC2 2>/dev/null | tail -n 15
-[ -f /data/adb/a52s_dolby_c2.log ] && tail -n 20 /data/adb/a52s_dolby_c2.log
+lshal 2>/dev/null | grep -i 'IComponentStore/dolby' || echo 'IComponentStore/dolby not registered (ROM build required)'
+dumpsys media.player 2>/dev/null | grep -iE 'c2\.dolby|eac3-joc' | head -n 10 || true
 [ "$fail" = 0 ]

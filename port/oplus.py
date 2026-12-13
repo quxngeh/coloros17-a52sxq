@@ -1,4 +1,5 @@
 import glob
+import xml.etree.ElementTree as ET
 import io
 import os
 import re
@@ -8262,6 +8263,144 @@ def _install_a52sxq_vintf_manifest(ctx: PatchContext) -> None:
         f.write(content)
     os.chmod(target, 0o644)
     ctx.log("Installed a52sxq IDisplayPanelFeature VINTF manifest")
+
+
+_A52SXQ_DOLBY_C2_RC = """service a52sxq_dolby_c2 /system_ext/bin/a52sxq-dolby-c2-service
+    class main
+    user mediacodec
+    group camera drmrpc mediadrm
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
+"""
+
+_A52SXQ_DOLBY_C2_VINTF = """<manifest version="9.0" type="framework">
+    <hal format="hidl" max-level="8">
+        <name>android.hardware.media.c2</name>
+        <transport>hwbinder</transport>
+        <fqname>@1.2::IComponentStore/dolby</fqname>
+    </hal>
+</manifest>
+"""
+
+_A52SXQ_DOLBY_C2_FILE_CONTEXT = (
+    r"/(system_ext|system/system_ext)/bin/a52sxq-dolby-c2-service "
+    r"u:object_r:mediaswcodec_exec:s0"
+)
+
+
+def _a52sxq_dolby_c2_media_codecs(source_xml: str) -> bytes:
+    """Build a standalone media_codecs_c2.xml from the Dolby
+    dax3_media_codecs_dolby_audio.xml fragment: license comment plus the
+    <Decoders> content rewrapped in <MediaCodecs>."""
+    data = open(source_xml, "rb").read()
+    m = re.search(rb"<Decoders>(.*)</Decoders>", data, re.S)
+    if not m:
+        raise ValueError("no <Decoders> in " + source_xml)
+    header_end = data.find(b"-->")
+    header = data[: header_end + 3] if header_end > 0 else b""
+    doc = (
+        header
+        + b"\n<MediaCodecs>\n    <Decoders>"
+        + m.group(1)
+        + b"</Decoders>\n</MediaCodecs>\n"
+    )
+    ET.fromstring(doc)  # fail loudly on malformed XML
+    return doc
+
+
+def _install_a52sxq_dolby_c2(ctx: PatchContext) -> None:
+    """Install the HIDL android.hardware.media.c2@1.2::IComponentStore/dolby
+    service (Samsung eac3-joc/ac4 decoders), its init service, VINTF
+    manifest, SELinux label and the media_codecs_c2.xml decoder entries."""
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not system_ext:
+        return
+    repo_root = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    )
+    c2svc = os.path.join(repo_root, "tools", "a52sxq_dolby", "c2service")
+    stock = os.path.join(repo_root, "a52sxq_stock", "dolby_c2")
+    codecs_xml = os.path.join(stock, "etc", "dax3_media_codecs_dolby_audio.xml")
+
+    lib_names = [
+        os.path.join(c2svc, "libSecC2ComponentStore.so"),
+    ] + [
+        os.path.join(stock, "lib64", name)
+        for name in (
+            "libcodec2_soft_eac3dec.so",
+            "libcodec2_soft_ac4dec.so",
+            "libcodec2_soft_common.so",
+            "libdeccfg.so",
+            "libprofileparamstorage.so",
+            "libstagefright_foundation_vendor.so",
+        )
+    ] + [
+        os.path.join(stock, "apex17", name)
+        for name in (
+            "libcodec2_hidl@1.0.so",
+            "libcodec2_hidl@1.1.so",
+            "libcodec2_hidl@1.2.so",
+        )
+    ]
+    service_bin = os.path.join(c2svc, "a52sxq-dolby-c2-service")
+    missing = [
+        p for p in [service_bin, codecs_xml, *lib_names] if not os.path.isfile(p)
+    ]
+    if missing:
+        ctx.log(
+            "Skipping a52sxq Dolby Codec2 install; missing: "
+            + ", ".join(os.path.basename(p) for p in missing)
+        )
+        return
+
+    bin_target = os.path.join(system_ext, "bin", "a52sxq-dolby-c2-service")
+    fsops.copy_file(service_bin, bin_target)
+    os.chmod(bin_target, 0o755)
+
+    lib_dir = os.path.join(system_ext, "lib64", "dolby_c2")
+    for source in lib_names:
+        target = os.path.join(lib_dir, os.path.basename(source))
+        fsops.copy_file(source, target)
+        os.chmod(target, 0o644)
+
+    rc_target = os.path.join(
+        system_ext, "etc", "init", "a52sxq_dolby_c2.rc"
+    )
+    os.makedirs(os.path.dirname(rc_target), exist_ok=True)
+    with open(rc_target, "w") as f:
+        f.write(_A52SXQ_DOLBY_C2_RC)
+    os.chmod(rc_target, 0o644)
+
+    vintf_target = os.path.join(
+        system_ext, "etc", "vintf", "manifest", "a52sxq_dolby_c2.xml"
+    )
+    os.makedirs(os.path.dirname(vintf_target), exist_ok=True)
+    with open(vintf_target, "w") as f:
+        f.write(_A52SXQ_DOLBY_C2_VINTF)
+    os.chmod(vintf_target, 0o644)
+
+    fc_path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_file_contexts"
+    )
+    os.makedirs(os.path.dirname(fc_path), exist_ok=True)
+    existing = ""
+    if os.path.isfile(fc_path):
+        existing = open(fc_path).read()
+    if _A52SXQ_DOLBY_C2_FILE_CONTEXT not in existing:
+        with open(fc_path, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(_A52SXQ_DOLBY_C2_FILE_CONTEXT + "\n")
+
+    codecs_target = os.path.join(
+        ctx.system_root(), "etc", "media_codecs_c2.xml"
+    )
+    os.makedirs(os.path.dirname(codecs_target), exist_ok=True)
+    with open(codecs_target, "wb") as f:
+        f.write(_a52sxq_dolby_c2_media_codecs(codecs_xml))
+    os.chmod(codecs_target, 0o644)
+
+    ctx.log("Installed a52sxq Dolby Codec2 service (IComponentStore/dolby)")
 
 
 def _extract_apk_v2_cert_hex(apk_path: str) -> str | None:

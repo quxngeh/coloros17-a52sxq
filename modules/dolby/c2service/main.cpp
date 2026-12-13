@@ -1,11 +1,12 @@
 // a52sxq-dolby-c2-service
 //
-// Standalone Android 17 arm64 AIDL Codec2 store that exposes Samsung's
+// Standalone Android 17 arm64 HIDL Codec2 store that exposes Samsung's
 // proprietary Dolby decoders (libcodec2_soft_eac3dec / libcodec2_soft_ac4dec)
-// as android.hardware.media.c2.IComponentStore/default1.
+// as android.hardware.media.c2@1.2::IComponentStore/dolby.
 //
 // The binary calls directly into the phone's /system/lib64/libcodec2_vndk.so
-// (std::__1 libc++ ABI) and libcodec2_aidl_V2.so using fixed symbol names and
+// (std::__1 libc++ ABI), the APEX libcodec2_hidl@1.2.so and
+// android.hardware.media.c2@1.2.so using fixed symbol names and
 // layout-compatible opaque types, so no AOSP headers or NDK libc++ are needed.
 //
 // ABI notes (verified against the on-device binaries):
@@ -18,11 +19,13 @@
 //    safe to hand over exactly once (bump shared_ptr refs first).
 //  - shared_ptr<C2ComponentStore> returns via x8 sret; a non-trivial return
 //    type forces the same convention on our side.
-//  - utils::ComponentStore keeps its primary vptr at this+0. The vtable order
-//    is [D1, D0, asBinder(vt[2]), isRemote, dump, ...]; asBinder returns
-//    ScopedAIBinder through x8 and lazily calls createBinder (vt[16]).
-//  - listComponents / createInterface are exported non-virtual members that
-//    return ScopedAStatus (non-trivial, x8 sret, binder_status_t at offset 0).
+//  - V1_2::utils::ComponentStore is heap-allocated via operator new and
+//    registered with IComponentStore::registerAsService("dolby"). On success
+//    hwservicemanager's sp<> keeps it alive; a failed registration may drop
+//    the last sp and destroy it, so no member is touched after failure.
+//  - C2ComponentStore vtable (platform store, libcodec2_vndk.so):
+//    [2]=getName [3]=createComponent [4]=createInterface
+//    [5]=listComponents(vector<Traits>* out) -> status_t.
 
 #include <stdarg.h>
 
@@ -45,33 +48,26 @@ void* dlopen(const char*, int);
 void* dlsym(void*, const char*);
 const char* dlerror();
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
-int AServiceManager_addService(void* binder, const char* instance);
 void A52sxqC2SetInnerStore(const void* sharedPtr16);
-void ABinderProcess_setThreadPoolMaxThreadCount(unsigned int);
-int ABinderProcess_startThreadPool();
-void ABinderProcess_joinThreadPool();
-void AIBinder_incStrong(void*);
-void AIBinder_decStrong(void*);
+void _ZN7android8hardware22configureRpcThreadpoolEmb(unsigned long, bool);
+void _ZN7android8hardware17joinRpcThreadpoolEv();
+void* _Znwm(unsigned long);
 }
 
 // Opaque non-trivial stand-ins: a user-declared destructor makes them
 // non-trivially-copyable, which forces x8 sret returns and indirect
 // by-value parameter passing to match the system ABI.
 struct Nt16 { char d[16]; ~Nt16() {} };
-struct Nt24 { char d[24]; ~Nt24() {} };
-struct NtStatus { char d[64]; ~NtStatus() {} };
-struct RBinder { void* p; ~RBinder() {} };
+struct Nt24 { char d[24]; ~Nt24() {} };  // doubles as a 24-byte x8-sret return
 
 extern "C" Nt16 GetTestComponentStore(Nt24 factories)
     asm("_ZN7android21GetTestComponentStoreENSt3__16vectorINS0_5tupleIJNS0_12basic_stringIcNS0_11char_traitsIcEENS0_9allocatorIcEEEEPFP18C2ComponentFactoryvEPFvSA_EEEENS6_ISF_EEEE");
 extern "C" void SetPreferredCodec2ComponentStore(Nt16 store)
     asm("_ZN7android32SetPreferredCodec2ComponentStoreENSt3__110shared_ptrI16C2ComponentStoreEE");
-extern "C" void ComponentStoreCtor(void* self, const void* store)
-    asm("_ZN4aidl7android8hardware5media2c25utils14ComponentStoreC2ERKNSt3__110shared_ptrI16C2ComponentStoreEE");
-extern "C" NtStatus CS_listComponents(void* self, void* outVec)
-    asm("_ZN4aidl7android8hardware5media2c25utils14ComponentStore14listComponentsEPNSt3__16vectorINS3_15IComponentStore15ComponentTraitsENS6_9allocatorIS9_EEEE");
-extern "C" NtStatus CS_createInterface(void* self, const void* name, void* outSp)
-    asm("_ZN4aidl7android8hardware5media2c25utils14ComponentStore15createInterfaceERKNSt3__112basic_stringIcNS6_11char_traitsIcEENS6_9allocatorIcEEEEPNS6_10shared_ptrINS3_19IComponentInterfaceEEE");
+extern "C" void HidlComponentStoreCtor(void* self, const void* store)
+    asm("_ZN7android8hardware5media2c24V1_25utils14ComponentStoreC1ERKNSt3__110shared_ptrI16C2ComponentStoreEE");
+extern "C" int IComponentStore_registerAsService(void* self, const void* name)
+    asm("_ZN7android8hardware5media2c24V1_215IComponentStore17registerAsServiceERKNSt3__112basic_stringIcNS5_11char_traitsIcEENS5_9allocatorIcEEEE");
 
 static const char* kTag = "A52sDolbyC2";
 
@@ -298,17 +294,25 @@ int main(int argc, char** argv) {
     if (storeCtrl) __atomic_add_fetch((long*)storeCtrl + 1, 1, __ATOMIC_SEQ_CST);
     SetPreferredCodec2ComponentStore(storeSp);
 
-    alignas(16) static char aidlObj[512];
-    memset(aidlObj, 0, sizeof(aidlObj));
-    ComponentStoreCtor(aidlObj, &storeSp);
-
-    void** vt = *(void***)aidlObj;
-    RBinder binder = ((RBinder(*)(void*))vt[2])(aidlObj);  // asBinder()
-    logi("ComponentStore vptr=%p asBinder -> AIBinder=%p", vt, binder.p);
-    if (!binder.p) {
-        logi("FATAL: asBinder returned null");
+    // HIDL V1_2 utils::ComponentStore is a BnHw object on the heap. On
+    // successful registerAsService() hwservicemanager holds an sp<> which
+    // keeps it alive; on failure the sp drop can destroy it, so any use
+    // after a failed registration is avoided by returning immediately.
+    void* hidObj = _Znwm(2048);
+    memset(hidObj, 0, 2048);
+    HidlComponentStoreCtor(hidObj, &storeSp);
+    logi("HIDL ComponentStore vptr=%p", *(void***)hidObj);
+    if (!*(void***)hidObj) {
+        logi("FATAL: HIDL ComponentStore construction failed");
         return 5;
     }
+
+    // Core-store virtuals for self-test: vptr = _ZTV+0x10, so slots are
+    // [0]=getName [1]=createComponent [2]=createInterface [3]=listComponents
+    // [4]=copyBuffer [5]=query_sm [6]=config_sm [7]=getParamReflector.
+    void** storeVt = *(void***)storeObj;
+    auto coreCreateInterface = (int (*)(void*, void*, void*))storeVt[2];
+    auto coreListComponents = (Nt24 (*)(void*))storeVt[3];
 
     if (selfTest) {
         char* reflObj = *(char**)((char*)storeObj + 0x80);
@@ -321,19 +325,6 @@ int main(int argc, char** argv) {
         }
     }
     if (selfTest) {
-        logi("calling listComponents");
-        {
-            char traitsVec[24] = {0};
-            NtStatus st = CS_listComponents(aidlObj, traitsVec);
-            char* vbeg = *(char**)&traitsVec[0];
-            char* vend = *(char**)&traitsVec[8];
-            logi("listComponents status=%d bytes=%ld", *(int*)&st.d[0],
-                 (long)(vend - vbeg));
-            if (vbeg) {
-                dumpStringsInBlob(vbeg, vend - vbeg, 0);
-                free(vbeg);
-            }
-        }
         const char* names[] = {"c2.dolby.eac3.decoder", "c2.dolby.eac3.decoder",
                                "c2.dolby.ac4.decoder"};
         for (int i = 0; i < 3; i++) {
@@ -343,25 +334,44 @@ int main(int argc, char** argv) {
             memcpy(nm + 1, names[i], n + 1);
             char outSp[16] = {0};
             logi("calling createInterface(%s)", names[i]);
-            NtStatus s = CS_createInterface(aidlObj, nm, outSp);
+            int st = coreCreateInterface(storeObj, nm, outSp);
             logi("createInterface(%s) status=%d iface=%p", names[i],
-                 *(int*)&s.d[0], *(void**)&outSp[0]);
+                 st, *(void**)&outSp[0]);
+        }
+        logi("calling listComponents");
+        {
+            Nt24 traitsVec = coreListComponents(storeObj);
+            char* vbeg = *(char**)&traitsVec.d[0];
+            char* vend = *(char**)&traitsVec.d[8];
+            logi("listComponents bytes=%ld", (long)(vend - vbeg));
+            // Elements are shared_ptr<const C2Component::Traits>: {obj, ctrl};
+            // Traits begins with a libc++ std::string name.
+            for (char* e = vbeg; e && e + 16 <= vend; e += 16) {
+                char* t = *(char**)e;
+                if (!t) continue;
+                unsigned long tl = (unsigned char)t[0];
+                if (tl & 1) tl = *(unsigned long*)(t + 8);  // long string cap
+                else tl >>= 1;                             // short string
+                const char* tn = (t[0] & 1) ? *(char**)(t + 16) : t + 1;
+                if (tl && tl < 64) logi("    %.*s", (int)tl, tn);
+            }
         }
 
         logi("self-test done (cfi bypasses=%d)", gCfiBypasses);
         return 0;
     }
 
-    ABinderProcess_setThreadPoolMaxThreadCount(4);
-    ABinderProcess_startThreadPool();
-    int rc = AServiceManager_addService(
-        binder.p, "android.hardware.media.c2.IComponentStore/default1");
-    logi("AServiceManager_addService -> %d", rc);
+    _ZN7android8hardware22configureRpcThreadpoolEmb(4, true);
+    char svc[24] = {0};
+    svc[0] = (char)(5 * 2);            // libc++ short-string "dolby"
+    memcpy(svc + 1, "dolby", 6);
+    int rc = IComponentStore_registerAsService(hidObj, svc);
+    logi("IComponentStore::registerAsService(\"dolby\") -> %d", rc);
     if (rc != 0) {
-        logi("FATAL: could not register IComponentStore/default1");
+        logi("FATAL: could not register IComponentStore/dolby");
         return 6;
     }
-    logi("Registered android.hardware.media.c2.IComponentStore/default1");
-    ABinderProcess_joinThreadPool();
+    logi("Registered android.hardware.media.c2@1.2::IComponentStore/dolby");
+    _ZN7android8hardware17joinRpcThreadpoolEv();
     return 0;
 }

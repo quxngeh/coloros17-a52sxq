@@ -519,6 +519,7 @@ def apply_a52sxq_patches(
     oplus._patch_a52sxq_ims_ext(ctx)
     oplus._install_a52sxq_face_unlock(ctx)
     oplus._install_a52sxq_vintf_manifest(ctx)
+    oplus._install_a52sxq_dolby_c2(ctx)
     if not permissive:
         oplus._patch_a52sxq_selinux_enforcing(ctx)
     oplus._patch_a52sxq_global_gms(ctx)

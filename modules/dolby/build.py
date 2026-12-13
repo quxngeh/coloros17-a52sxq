@@ -16,8 +16,7 @@ from tools.fs.ext4 import Ext4Filesystem  # noqa: E402
 
 UUID = "6ab06da4-c516-4611-8166-452799218539"
 AUDIO_EFFECTS_SHA256 = "7dc84485903fb675a8713eef62908dda0d6804de2a220902456a5ad1374176fc"
-MEDIA_CODECS_SHA256 = "565459158d89e61d73ece5578da696ccf15d38b7db4dbf661539a65e9bc3fcd8"
-OUT_ZIP = ROOT / "out" / "A52s-ColorOS17-DolbyAtmos-v0.7.3.zip"
+OUT_ZIP = ROOT / "out" / "A52s-ColorOS17-DolbyAtmos-v0.8.zip"
 
 
 def overlay(source: bytes) -> bytes:
@@ -57,26 +56,14 @@ def main() -> None:
         # The KSU-mounted base makes the package FLAG_SYSTEM; the /data/app
         # update (higher versionCode) survives umount and keeps
         # FLAG_UPDATED_SYSTEM_APP, so hidden APIs and resources keep working.
-        subprocess.run([build, str(base), "16", "0.7.3-base"], check=True)
-        subprocess.run([build, str(update)], check=True)
+        subprocess.run([build, str(base), "18", "0.8-base"], check=True)
+        subprocess.run([build, str(update), "19", "0.8"], check=True)
         base_bytes = base.read_bytes()
         update_bytes = update.read_bytes()
     with Ext4Filesystem(ROOT / "a52sxq_stock" / "bundle" / "vendor.img") as fs:
         buf = io.BytesIO()
         fs.write_file(fs.lookup("etc/audio_effects.xml"), buf)
-        cbuf = io.BytesIO()
-        fs.write_file(fs.lookup("etc/media_codecs_yupik_v1.xml"), cbuf)
     patched = overlay(buf.getvalue())
-    codecs = cbuf.getvalue()
-    if hashlib.sha256(codecs).hexdigest() != MEDIA_CODECS_SHA256:
-        raise ValueError("Unexpected vendor media_codecs_yupik_v1.xml")
-    if codecs.count(b"</MediaCodecs>") != 1:
-        raise ValueError("Ambiguous media_codecs_yupik_v1.xml")
-    codecs = codecs.replace(
-        b"</MediaCodecs>",
-        b'    <Include href="dax3_media_codecs_dolby_audio.xml" />\n</MediaCodecs>',
-    )
-    ET.fromstring(codecs)
     entries = [
         ("module.prop", (HERE / "module.prop").read_bytes()),
         ("customize.sh", (HERE / "customize.sh").read_bytes()),
@@ -94,28 +81,6 @@ def main() -> None:
             b"</permissions>\n",
         ),
         ("system/system_ext/etc/permissions/oplus.system.features_a52dax.xml", FEATURES_XML),
-        ("post-fs-data.sh", (HERE / "post-fs-data.sh").read_bytes()),
-        ("service.sh", (HERE / "service.sh").read_bytes()),
-        ("sepolicy.rule", (HERE / "sepolicy.rule").read_bytes()),
-        (
-            "system/system_ext/bin/a52sxq-dolby-c2-service",
-            (HERE / "c2service" / "a52sxq-dolby-c2-service").read_bytes(),
-        ),
-        (
-            "system/system_ext/etc/vintf/manifest/a52sxq_dolby_c2.xml",
-            b'<manifest version="9.0" type="framework">\n'
-            b'    <hal format="aidl">\n'
-            b'        <name>android.hardware.media.c2</name>\n'
-            b'        <version>2</version>\n'
-            b'        <fqname>IComponentStore/default1</fqname>\n'
-            b'    </hal>\n'
-            b'</manifest>\n',
-        ),
-        (
-            "system/vendor/etc/dax3_media_codecs_dolby_audio.xml",
-            (ROOT / "a52sxq_stock" / "dolby_c2" / "etc" / "dax3_media_codecs_dolby_audio.xml").read_bytes(),
-        ),
-        ("system/vendor/etc/media_codecs_yupik_v1.xml", codecs),
         (
             "system/etc/sysconfig/a52dax.xml",
             b"<config>\n"
@@ -124,36 +89,10 @@ def main() -> None:
             b"</config>\n",
         ),
     ]
-    for lib in (
-        "libcodec2_aidl_V2.so",
-        "libcodec2_soft_eac3dec.so",
-        "libcodec2_soft_ac4dec.so",
-        "libcodec2_soft_common.so",
-        "libdeccfg.so",
-        "libprofileparamstorage.so",
-        "libstagefright_foundation_vendor.so",
-    ):
-        entries.append(
-            (
-                "system/system_ext/lib64/dolby_c2/" + lib,
-                (ROOT / "a52sxq_stock" / "dolby_c2" / "lib64" / lib).read_bytes(),
-            )
-        )
-    # Our stub, not the stock A14 libSecC2ComponentStore.so.
-    entries.append(
-        (
-            "system/system_ext/lib64/dolby_c2/libSecC2ComponentStore.so",
-            (HERE / "c2service" / "libSecC2ComponentStore.so").read_bytes(),
-        )
-    )
     with zipfile.ZipFile(OUT_ZIP, "x", zipfile.ZIP_DEFLATED) as zf:
         for name, payload in entries:
             info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
-            mode = (
-                0o100755
-                if name.endswith(".sh") or name == "system/system_ext/bin/a52sxq-dolby-c2-service"
-                else 0o100644
-            )
+            mode = 0o100755 if name.endswith(".sh") else 0o100644
             info.external_attr = mode << 16
             info.create_system = 3
             zf.writestr(info, payload)
