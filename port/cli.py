@@ -61,6 +61,9 @@ A52SXQ_PARTITIONS = (
 DEBLOAT_PATHS = (
     # Core/stub removals
     "my_product/app/OplusCamera",
+    # Settings binds AudioxService even without ro.oplus.audio.effect.type.
+    # Samsung lacks effect 41f6c0f4, so it retries creation every three seconds.
+    "my_product/app/AudioEffectCenter",
     "my_product/priv-app/GooglePlayServicesUpdater",
     # Group A — CN-only background services
     # my_stock/priv-app/UMS (com.oplus.pantanal.ums) is kept: it is the Seedling
@@ -74,6 +77,15 @@ DEBLOAT_PATHS = (
     "my_stock/app/InstantService",
     "my_stock/priv-app/CTAutoRegist",
     "system/system_ext/priv-app/DeepThinker",
+    # OPLUS "subsystem" hub (com.oplus.subsys), host of the SubsysPlugins_plugin_*
+    # packages (AppSense, MotionSense, WifiQoe, ...) for CN online services.
+    # Its PantaConnect client re-binds com.heytap.accessory on a timer, and that
+    # package is disabled on this port, so every attempt logs "PTC.SDK ...
+    # Unable to start service" plus a failed binder transaction — about 250 log
+    # lines a minute for a service that can never start. `pm disable-user` does
+    # not stop it: the process is persistent and survives the disable, so the
+    # APK itself has to go.
+    "system/system_ext/app/SubsystemApp",
     # Group B — user-selected apps
     "my_stock/app/Browser",
     "my_product/priv-app/NewCallSdk",
@@ -391,6 +403,18 @@ def apply_a52sxq_patches(
             fsops.rmrf(target)
             log(f"Debloated {rel}")
 
+    # Keep the shim available for explicit init start, and preserve the
+    # independent swapon_all trigger in the same file. Do not stop the QTI HAL.
+    perf_rc = os.path.join(system_dir, "system_ext", "etc", "init", "perfservice.rc")
+    if os.path.isfile(perf_rc):
+        with open(perf_rc, encoding="utf-8") as f:
+            text = f.read()
+        header = "service vendor.perfservice /system_ext/bin/perfservice\n"
+        if header + "    class main\n" in text:
+            with open(perf_rc, "w", encoding="utf-8") as f:
+                f.write(text.replace(header, header + "    disabled\n", 1))
+            log("Disabled vendor.perfservice autostart; kept QTI perf HAL")
+
     # 2. SELinux split-policy cleanup: genfscon lines break 5.4 kernels.
     for cil in ("system_ext_sepolicy.cil", "system_ext_sepolicy_debug.cil"):
         path = os.path.join(
@@ -492,6 +516,7 @@ def apply_a52sxq_patches(
     oplus._clean_stock_system_props(ctx)
     oplus._patch_nfc_crash(ctx)
     oplus._install_a52sxq_ims_and_nfc(ctx)
+    oplus._patch_a52sxq_ims_ext(ctx)
     oplus._install_a52sxq_face_unlock(ctx)
     oplus._install_a52sxq_vintf_manifest(ctx)
     if not permissive:
@@ -754,6 +779,18 @@ def _find_mkfs_erofs() -> str:
     )
 
 
+def _check_recovery_erofs(path: str) -> None:
+    # TWRP 5.4.289 only supports single-block LZ4 clusters, not COMPR_CFGS.
+    with open(path, "rb") as image:
+        image.seek(1024)
+        sb = image.read(128)
+    if len(sb) != 128 or sb[:4] != bytes.fromhex("e2e1f5e0") or sb[12] != 12:
+        raise RuntimeError("Expected a 4 KiB EROFS system image")
+    incompat = int.from_bytes(sb[80:84], "little")
+    if incompat & ~1:
+        raise RuntimeError(f"Unsupported a52sxq recovery EROFS features: {incompat:#x}")
+
+
 def build_partition_images(
     stage_system: str,
     stage_product: str,
@@ -867,6 +904,9 @@ def build_partition_images(
             "-zlz4hc,9",
             "-b",
             "4096",
+            # mkfs defaults clusters to the host page size (16 KiB on Apple Silicon).
+            "-C",
+            "4096",
             "-E",
             "legacy-compress",
             "-T",
@@ -885,6 +925,7 @@ def build_partition_images(
             raise RuntimeError(
                 f"mkfs.erofs failed ({res.returncode}):\n{res.stdout}\n{res.stderr}"
             )
+        _check_recovery_erofs(system_img)
     else:
         system_size = _dir_size(stage_system) + 256 * 1024 * 1024
         system_size = _round_up(system_size, 4096)

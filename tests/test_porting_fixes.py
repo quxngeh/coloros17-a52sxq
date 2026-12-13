@@ -595,7 +595,12 @@ def test_bluetooth_ldac_patch_and_a52sxq_offload_cap_mirror(tmp_path):
 
 
 def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
-    from tools.porting.vendors.oplus import _apply_a52sxq_device_info
+    import xml.etree.ElementTree as ET
+
+    from tools.porting.vendors.oplus import (
+        _apply_a52sxq_device_info,
+        _clean_op15_overlays_and_features,
+    )
 
     system_image = tmp_path / "system_image"
     system_root = system_image / "system"
@@ -616,6 +621,24 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
     (my_manifest / "build.prop").write_text(
         "ro.vendor.oplus.market.name=一加 13T\n"
     )
+    permissions = my_product / "etc" / "permissions"
+    permissions.mkdir(parents=True)
+    (permissions / "oplus.product.features_audiox.xml").write_text(
+        "<oplus-config>\n"
+        '    <oplus-feature name="oplus.software.audio.audioeffect_support"/>\n'
+        '    <oplus-feature name="oplus.software.audio.audiox_support"/>\n'
+        "</oplus-config>\n"
+    )
+    (permissions / "oplus.product.feature_multimedia_unique.xml").write_text(
+        "<oplus-config>\n"
+        '    <oplus-feature name="oplus.software.audio.effect.combined"/>\n'
+        '    <oplus-feature name="oplus.software.display.dynamic_fps_switch"/>\n'
+        '    <oplus-feature name="oplus.software.display.refreshrate_default_smart" />\n'
+        '    <oplus-feature name="oplus.software.display.resolution_switch_support" />\n'
+        '    <oplus-feature name="oplus.software.app_resolution_switch" />\n'
+        '    <oplus-feature name="oplus.software.display.resolution_switch_disableauto_support" />\n'
+        "</oplus-config>\n"
+    )
     ctx = PatchContext(
         partition_dirs={
             "system": str(system_image),
@@ -626,6 +649,7 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
         log=lambda message: None,
     )
 
+    _clean_op15_overlays_and_features(ctx)
     _apply_a52sxq_device_info(ctx)
 
     system_props = (system_root / "build.prop").read_text()
@@ -661,6 +685,18 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
     assert "persist.sys.block.fingerprint=false" in my_product_props
     assert "一加 13T" not in all_props
     assert "569,40:647,118" not in all_props
+
+    def active_features(xml_path):
+        tree = ET.parse(str(xml_path))
+        return [
+            el.attrib["name"]
+            for el in tree.getroot().iter("oplus-feature")
+        ]
+
+    assert active_features(permissions / "oplus.product.features_audiox.xml") == []
+    assert active_features(
+        permissions / "oplus.product.feature_multimedia_unique.xml"
+    ) == ["oplus.software.display.dynamic_fps_switch"]
 
 
 def test_a52sxq_setprop_and_device_name():
@@ -1276,6 +1312,21 @@ def test_patch_shared_uid_allowlist(tmp_path):
     assert _patch_shared_uid_allowlist(str(tmp_path)) is False
 
 
+def test_a52sxq_vops_error_before_queue(tmp_path):
+    from tools.porting.vendors.oplus import _patch_a52sxq_vops_query
+    path = tmp_path / 'smali/com/oplus/ims/impl/OplusImsHal.smali'
+    path.parent.mkdir(parents=True)
+    other = '.method public unrelated()V\n    .locals 0\n    return-void\n.end method\n'
+    path.write_text('.method public queryVopsStatus(Landroid/os/Message;)V\n    .locals 1\n    invoke-direct {p0, v0}, Lcom/oplus/ims/impl/OplusImsHal;->queueRequest(Lcom/oplus/ims/impl/IFRequest;)V\n    return-void\n.end method\n' + other)
+    assert _patch_a52sxq_vops_query(str(tmp_path))
+    text = path.read_text()
+    assert text.endswith(other) and 'queueRequest' not in text
+    assert 'if-eqz p1, :done' in text and 'RADIO_NOT_AVAILABLE' in text
+    assert text.count('->sendToTarget()V') == 1
+    assert text.index('->forMessage(') < text.index('->sendToTarget')
+    assert not _patch_a52sxq_vops_query(str(tmp_path))
+
+
 def test_patch_a52sxq_carrier_config(tmp_path):
     from tools.porting.vendors.oplus import _patch_a52sxq_carrier_config
 
@@ -1367,7 +1418,8 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
         f".method public handleCancelAuthentication(ILandroid/os/IBinder;)V\n    .locals 5\n\n    return-void\n.end method\n\n"
         f".method public handleCancelEnrollment(ILandroid/os/IBinder;)V\n    .locals 5\n\n    return-void\n.end method\n\n"
         f".method public handleOnEnrollment(Landroid/hardware/fingerprint/Fingerprint;I)V\n"
-        f"    .locals 8\n\n    return-void\n.end method\n"
+        f"    .locals 8\n\n    return-void\n.end method\n\n"
+        f".method public onAuthenticated(IIILjava/util/ArrayList;)Z\n    .locals 16\n\n    const/4 v0, 0x0\n    return v0\n.end method\n\n"
     )
     helper_dir = (
         tmp_path
@@ -1480,6 +1532,73 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
 
     # helper contains forceCleanup
     assert "forceCleanup()V" in helper_text
+
+    # A52sxqFodWake smali installed next to the helper (generated sources)
+    wake_smali = aidl_dir / "A52sxqFodWake.smali"
+    assert wake_smali.is_file()
+    wake_text = wake_smali.read_text()
+    assert "Landroid/system/Os;->poll" in wake_text
+    assert "generation:I" in wake_text
+    assert "->wakeUp(JILjava/lang/String;)V" in wake_text
+    assert "fod_pressed" in wake_text
+    assert "EINTR" in wake_text
+    assert "->claimFodTouch(Z)Z" in wake_text
+    assert "monitor-enter" in wake_text
+
+    # the wake thread is started exactly once from ensureRegistered
+    assert helper_text.count("A52sxqFodWake;-><init>") == 1
+    assert helper_text.count("Ljava/lang/Thread;->start()V") == 1
+
+    # keyguardClient only matches the SystemUI authentication client:
+    # enrollment clients are a different class and can never qualify
+    kc_start = helper_text.index(".method final keyguardClient()Ljava/lang/Object;")
+    kc_end = helper_text.index(".end method", kc_start)
+    kc_body = helper_text[kc_start:kc_end]
+    assert "instance-of v1, v0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintAuthenticationClient;" in kc_body
+    assert '"com.android.systemui"' in kc_body
+    assert "->getOwnerString()Ljava/lang/String;" in kc_body
+    assert "EnrollClient" not in kc_body
+    # no dispatch path for enrolment: dispatchFodTouch is only reachable
+    # through keyguardClient, which enrolment can never satisfy
+    assert ".method final dispatchFodTouch(Z)V" in helper_text
+    assert ".method final claimFodTouch(Z)Z" in helper_text
+    assert "monitor-enter p0" in helper_text
+    assert "->clearFodTouch" not in helper_text
+    assert "->fodTouch" not in helper_text
+    assert "mFodTouch:Z" in helper_text
+
+    # successful authentication triggers client-independent illumination
+    # cleanup exactly once, in addition to the 3 cancel/enroll forceCleanup
+    # hooks, and survives a second patch pass unchanged
+    assert text.count("->cleanupAuthentication(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V") == 1
+    assert ":cond_a52sxq_auth_not_done" in text
+    assert "if-eqz p2, :cond_a52sxq_auth_not_done" in text
+    assert "move-object/from16 v0, p0" in text
+    # exactly the 3 cancel/enroll forceCleanup hooks in the provider; the
+    # auth path goes through cleanupAuthentication instead
+    assert text.count("->forceCleanup()V") == 3
+
+    # helper exposes the auth cleanup and lost-client cleanup paths
+    assert "cleanupAuthentication(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V" in helper_text
+    assert ".method final cleanupLostFodClient()V" in helper_text
+    lost = helper_text.split(".method final cleanupLostFodClient()V", 1)[1]
+    assert "if-nez v0, :done" in lost.split(".end method", 1)[0]
+
+    # wake finish dispatches release to the same client and falls back to
+    # illumination-only cleanup for a replacement or retired client
+    assert "->dispatchFodTouch(Z)V" in wake_text
+    assert "->cleanupLostFodClient()V" in wake_text
+    assert "->forceCleanup()V" in wake_text
+
+    # fod_pressed resolves through the tsp symlink to the i2c touchscreen
+    # input node labeled sysfs_power_writable; read-only for system_server
+    repo = Path(__file__).resolve().parents[1]
+    cil = (repo / "patches/37/oxygenos/a52sxq_boot_avcs.cil").read_text()
+    assert not any(line.lstrip().startswith("#") for line in cil.splitlines())
+    assert "(allow system_server sysfs_power_writable (file (getattr open read)))" in cil
+    assert "sysfs_power_writable (file" in cil
+    assert "(allow system_server sysfs_power_writable (file (write" not in cil
+    assert "(allow system_server sysfs_sec_touchscreen" not in cil
 
     # idempotent
     assert _patch_a52sxq_udfps_bridge(str(tmp_path)) is False
@@ -2264,6 +2383,20 @@ def test_a52sxq_render_update_binary(tmp_path):
     assert "Format Data" in script
 
 
+def test_recovery_erofs_rejects_big_clusters(tmp_path):
+    import pytest
+    from tools.a52sxq_port import _check_recovery_erofs
+    image = tmp_path / "system.img"
+    raw = bytearray(_write_fake_erofs(image))
+    raw[1024 + 12] = 12
+    image.write_bytes(raw)
+    _check_recovery_erofs(str(image))
+    raw[1024 + 80] = 2
+    image.write_bytes(raw)
+    with pytest.raises(RuntimeError, match="0x2"):
+        _check_recovery_erofs(str(image))
+
+
 def _write_fake_erofs(path: Path, blocks: int = 3) -> bytes:
     """4096-aligned fake EROFS image with correct superblock magic at +1024."""
     data = bytearray(b"\x00" * (4096 * blocks))
@@ -2417,7 +2550,11 @@ def test_a52sxq_port_constants():
     assert "vendor" in port.A52SXQ_PARTITIONS
     assert "my_product" in port.A52SXQ_PARTITIONS
     assert port.DEBLOAT_PATHS[0] == "my_product/app/OplusCamera"
-    assert len(port.DEBLOAT_PATHS) == 41
+    assert len(port.DEBLOAT_PATHS) == 43
+    # AudioxService retry loop: Samsung lacks effect 41f6c0f4.
+    assert "my_product/app/AudioEffectCenter" in port.DEBLOAT_PATHS
+    # OPLUS subsystem hub: re-binds the disabled com.heytap.accessory forever.
+    assert "system/system_ext/app/SubsystemApp" in port.DEBLOAT_PATHS
     # UMS (com.oplus.pantanal.ums) backs ColorOS Live Alerts; never debloat it
     assert "my_stock/priv-app/UMS" not in port.DEBLOAT_PATHS
     # OplusBootReg (setup wizard) was restored by user request — it must NOT
@@ -2660,6 +2797,15 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
     sar.mkdir()
     (sar / "build.prop").write_text("ro.build.display.id=test\n")
     (tmp_path / "unpacked" / "system_ext" / "etc").mkdir()
+    perf_rc = tmp_path / "unpacked/system_ext/etc/init/perfservice.rc"
+    perf_rc.parent.mkdir()
+    service = "service vendor.perfservice /system_ext/bin/perfservice\n"
+    rest = (
+        "    class main\n    user system\n    group system readproc\n\n"
+        "on property:ro.vendor.qti.per_boot_created=1\n"
+        "    swapon_all /vendor/etc/fstab.default\n"
+    )
+    perf_rc.write_text(service + rest)
     (tmp_path / "unpacked" / "product" / "build.prop").write_text("x=1\n")
     camera = tmp_path / "unpacked" / "my_product" / "app" / "OplusCamera"
     camera.mkdir(parents=True)
@@ -2671,6 +2817,10 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
     stage_system, stage_product = port.apply_a52sxq_patches(
         partition_dirs, str(work), with_aperture=False, log=lambda m: None
     )
+
+    staged_perf = Path(stage_system) / "system/system_ext/etc/init/perfservice.rc"
+    assert staged_perf.read_text() == service + "    disabled\n" + rest
+    assert perf_rc.read_text() == service + rest
 
     # no FileExistsError raised; rootfs assembled
     assert os.path.isdir(os.path.join(stage_system, "system"))
@@ -3683,6 +3833,21 @@ def test_a52sxq_oha_support_disabled():
     )
 
 
+def test_megvii_affinity_is_atomic_and_worker_only():
+    from tools.porting.vendors.oplus import _patch_megvii_worker_affinity
+    data = bytearray(0x29BB8)
+    data[0x156CC:0x156D4] = bytes.fromhex('e003142ac70d0094')
+    data[0x21114:0x2111C] = bytes.fromhex('0001403935dfff97')
+    data[0x29BB0:] = bytes.fromhex('e003332a8ebcff97')
+    assert _patch_megvii_worker_affinity(bytes(data)) == data
+    data[0x29AA8:0x29AB0] = bytes.fromhex('00014039d0bcff97')
+    patched = _patch_megvii_worker_affinity(bytes(data))
+    for pos in (0x156CC, 0x21114, 0x29AA8):
+        data[pos:pos + 4] = (0x528001E0).to_bytes(4, 'little')
+    assert patched == data
+    assert _patch_megvii_worker_affinity(patched) == patched
+
+
 def test_a52sxq_boot_setup_sh_syntax():
     repo = Path(__file__).resolve().parents[1]
     script = repo / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
@@ -4231,7 +4396,9 @@ def test_a52sxq_selinux_context_cleanup_is_collision_only():
     assert "binary.patch_init" in src  # still present, gated behind permissive
 
 
-def test_a52sxq_fixed_120hz_and_duration_props():
+def test_a52sxq_fixed_120hz_and_duration_props(tmp_path):
+    from tools.a52sxq_port import _append_props_dedup
+
     repo = Path(__file__).resolve().parents[1]
     props = (repo / "patches/37/oxygenos/system.prop").read_text()
 
@@ -4240,14 +4407,26 @@ def test_a52sxq_fixed_120hz_and_duration_props():
         "ro.surface_flinger.use_content_detection_for_refresh_rate=false",
         "ro.surface_flinger.set_idle_timer_ms=0",
         "ro.surface_flinger.set_touch_timer_ms=0",
+        "ro.surface_flinger.game_default_frame_rate_override=120",
         "debug.sf.auto_latch_unsignaled=1",
         "debug.sf.oplus_display_trace.enable=0",
+        "ro.oplus.display.iris_systemui_disable_switch=1",
         "persist.log.tag.OplusBatteryService=S",
         "persist.log.tag.HoraeHelper=S",
         "persist.log.tag.OplusGpuMinidump=S",
         "persist.log.tag.Osense-BaseDecisionMaker=W",
+        "persist.log.tag.OGuardManager_ModuleUsageUpdateHelper=W",
+        "persist.log.tag.SystemUi--Keyguard=W",
+        "persist.log.tag.SystemUi--Aod=W",
+        "persist.log.tag.SystemUi--Notification=W",
     ):
         assert entry in props, f"{entry} missing from system.prop"
+
+    key = "ro.surface_flinger.game_default_frame_rate_override"
+    target = tmp_path / "build.prop"
+    target.write_text(f"{key}=60\n")
+    _append_props_dedup(str(target), props.splitlines())
+    assert [line for line in target.read_text().splitlines() if line.startswith(key + "=")] == [f"{key}=120"]
 
     # duration-based offsets come from Samsung's vendor build.prop — the ROM
     # must not duplicate them with conflicting values
@@ -4893,6 +5072,9 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
         ).read_text()
     )
     nodes = {node["Name"]: node for node in cfg["Nodes"]}
+    little = nodes["CPULittleClusterMinFreq"]
+    assert little["Values"][little["DefaultIndex"]] == "300000"
+    assert nodes["CPUBigClusterMinFreq"]["Values"][-1] == "691200"
     # libperfmgr rejects the whole file on an unknown node or a value outside
     # the node's Values list, which leaves the device without a power HAL.
     for action in cfg["Actions"]:
@@ -5051,8 +5233,16 @@ def test_a52sxq_udfps_helper_injected_handlers_are_typed():
     assert not re.search(r"\b0x933L\b", _A52SXQ_UDFPS_HELPER_SMALI)
     assert _A52SXQ_UDFPS_HELPER_SMALI.count("0x400000933L") == 2
     assert "hideFpIcon()V" in _A52SXQ_UDFPS_HELPER_SMALI
-    assert "restoreFpIcon()V" in _A52SXQ_UDFPS_HELPER_SMALI
-    assert "setFpIconAlpha(F)V" in _A52SXQ_UDFPS_HELPER_SMALI
+    def method(signature):
+        return _A52SXQ_UDFPS_HELPER_SMALI.split(signature, 1)[1].split(".end method", 1)[0]
+
+    show = method(".method static showIllumination(Z)V")
+    hide = method(".method private static hideIlluminationLocked()V")
+    alpha = method(".method private static setFpIconAlpha(FLandroid/view/SurfaceControl$Transaction;)V")
+    assert "->setAlpha(" in alpha and "->apply()" not in alpha
+    assert show.index("invoke-static {v7, v9}") < show.index("->writeMaskEnrollValue()V") < show.index("->apply()V")
+    assert show.index("->writeMaskBrightnessZero()V") < show.index('"showIllumination failed"')
+    assert hide.index("->remove(") < hide.index("invoke-static {v4, v0}") < hide.index("->apply()V")
     assert ".catch Ljava/lang/Throwable; {:try_start_fi .. :try_end_fi}" in (
         _A52SXQ_UDFPS_HELPER_SMALI
     )

@@ -245,6 +245,9 @@
 (allow system_server device (chr_file (getattr ioctl open read)))
 (allow system_server log_tag_prop (property_service (set)))
 (allow system_server proc_net (file (write)))
+; /sys/class/sec/tsp/input is a symlink; fod_pressed resolves to the
+; i2c-25 touchscreen input node, labeled sysfs_power_writable.
+(allow system_server sysfs_power_writable (file (getattr open read)))
 (allow system_server system_user_mode_emulation_prop (file (getattr map open read)))
 (allow system_server vendor_bluetooth_prop (file (getattr map open read)))
 (allow system_server vendor_hal_perf2_service (service_manager (find)))
@@ -903,3 +906,19 @@
 (allow a52sxq_init hal_graphics_composer_default (dir (getattr open read search)))
 (allow a52sxq_init hal_graphics_composer_default (file (getattr open read)))
 (allow a52sxq_init hal_graphics_composer_default (process (setsched)))
+; ---- Unshipped HIDL HAL lookups: audit-only noise ----
+; The ColorOS image expects a handful of OPLUS/Pixelworks HALs that this
+; device's stock vendor never shipped, so every lookup falls into the fallback
+; types and is logged twice, in dmesg and in logcat. com.android.phone (radio)
+; retries vendor.oplus.hardware.communicationcenter.IDmtpService roughly once a
+; second, and the OPLUS subsystem hub (system_app) does the same; measured at
+; 138 SELinux records per 4000 dmesg lines. dontaudit only stops the audit
+; trail: the lookups still fail, and no domain gains access.
+(dontaudit radio default_android_service (service_manager (find)))
+(dontaudit radio default_android_hwservice (hwservice_manager (find)))
+(dontaudit system_app default_android_service (service_manager (find)))
+(dontaudit system_app default_android_hwservice (hwservice_manager (find)))
+(dontaudit system_server default_android_hwservice (hwservice_manager (find)))
+(dontaudit surfaceflinger default_android_hwservice (hwservice_manager (find)))
+(dontaudit platform_app default_android_hwservice (hwservice_manager (find)))
+(dontaudit platform_app vendor_hal_display_config_hwservice (hwservice_manager (find)))

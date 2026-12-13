@@ -49,6 +49,8 @@ debug.renderengine.backend=skiaglthreaded
 # Samsung's vendor build.prop already provides the full duration-based
 # config, and duplicating those keys with different values conflicts with it.
 ro.surface_flinger.enable_frame_rate_override=false
+# Android's separate game default is 60 fps in the donor system image.
+ro.surface_flinger.game_default_frame_rate_override=120
 ro.surface_flinger.use_content_detection_for_refresh_rate=false
 ro.surface_flinger.set_idle_timer_ms=0
 ro.surface_flinger.set_touch_timer_ms=0
@@ -65,6 +67,8 @@ persist.sys.block.fingerprint=false
 persist.vendor.fingerprint.sensor_type=optical
 persist.vendor.fingerprint.optical.iconlocation=263
 persist.vendor.fingerprint.optical.iconsize=238
+# SystemUI probes Pixelworks IIris on optical unlock; this panel has no Iris HAL.
+ro.oplus.display.iris_systemui_disable_switch=1
 
 # Lighter Kawase blur caching (keeps glass blur on without Adreno 642L frame drops)
 debug.renderengine.blur_algorithm=kawase
@@ -89,6 +93,11 @@ persist.sys.usb.config=adb
 persist.log.tag.HoraeHelper=S
 persist.log.tag.OplusGpuMinidump=S
 persist.log.tag.Osense-BaseDecisionMaker=W
+persist.log.tag.OGuardManager_ModuleUsageUpdateHelper=W
+# Keep warnings and errors from the high-volume SystemUI transition tags.
+persist.log.tag.SystemUi--Keyguard=W
+persist.log.tag.SystemUi--Aod=W
+persist.log.tag.SystemUi--Notification=W
 persist.sys.midasd.enable=0
 persist.sys.horae.enable=0
 sys.oplus.minidump=off

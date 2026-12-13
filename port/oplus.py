@@ -28,6 +28,19 @@ _DISABLE_FEATURES_BY_FILE = {
         "oplus.software.display.screen_select",
         "oplus.software.display.screen_heteromorphism",
         "oplus.software.display.oha_support",
+        # Colour-mode palette is inert on this panel: the OPLUS bridge sets
+        # mCurrentColorMode, but the Samsung QTI display HAL never advertises
+        # the requested dataspace/intent, so SF logs "map unknown (DCI-P3
+        # sRGB Full range)... to default color mode" and falls back to
+        # NATIVE. wcg_2.0_support stays: the wide-colour path does work.
+        "oplus.software.display.colormode_support",
+        "oplus.software.display.cinema_mode_support",
+        "oplus.software.display.colorful_mode_support",
+        "oplus.software.display.colormode_calibrate_support",
+        # Adaptive tone needs a proximity/dual-ALS feed
+        # (proximity_sensor_support_for_intelligent_color_temperature);
+        # the A52s has neither sensor, so the toggle could never act.
+        "oplus.software.display.intelligent_color_temperature_support",
     ),
     "etc/permissions/oplus.feature.android.xml": (
         "oplus.software.vibrator_qcom_lmvibrator",
@@ -47,6 +60,13 @@ _DISABLE_FEATURES_BY_FILE = {
         "oplus.software.haptic_vibrator_v1.support",
         "oplus.software.video.sr_support",
         "oplus.software.video.osie_support",
+        # Keep the refresh-rate page, but omit the donor's synthetic Auto entry.
+        "oplus.software.display.refreshrate_default_smart",
+        # The A52s panel has a single 1080p resolution; the OP15's
+        # resolution-switch section is inert here, so hide it.
+        "oplus.software.display.resolution_switch_support",
+        "oplus.software.app_resolution_switch",
+        "oplus.software.display.resolution_switch_disableauto_support",
     ),
 }
 
@@ -527,18 +547,30 @@ def _apply_a52sxq_device_info(ctx: PatchContext) -> None:
             fsops.drop_lines(
                 features_xml, "oppo.back.touch.fingerprint.sensor"
             )
-        # Dynamic fps switching forces 60<->120 mode flips on this panel;
-        # fixed 120 Hz keeps SurfaceFlinger's frame timeline stable.
-        multimedia_xml = os.path.join(
-            my_product_dir,
-            "etc",
-            "permissions",
-            "oplus.product.feature_multimedia_unique.xml",
-        )
-        if os.path.isfile(multimedia_xml):
-            fsops.drop_lines(
-                multimedia_xml, "oplus.software.display.dynamic_fps_switch"
-            )
+        # Do not advertise the removed OPLUS AudioEffectCenter to Settings.
+        for name, features in (
+            ("oplus.product.features_audiox.xml", (
+                "oplus.software.audio.audioeffect_support",
+                "oplus.software.audio.audiox_support",
+            )),
+            ("oplus.product.feature_multimedia_unique.xml", (
+                "oplus.software.audio.effect.combined",
+            )),
+        ):
+            path = os.path.join(my_product_dir, "etc", "permissions", name)
+            if os.path.isfile(path):
+                for feature in features:
+                    pattern = rf'<oplus-feature name="{re.escape(feature)}"\s*/>'
+                    fsops.sub_lines(
+                        path, pattern, f"<!-- disabled: {feature} -->"
+                    )
+        # dynamic_fps_switch stays declared: it is the main gate for Settings'
+        # "Screen refresh rate" page (SysFeatureUtils.isSupportDynamicFpsMode).
+        # Dropping it only hid the UI -- measured mode-change churn was
+        # unchanged -- while it also left the refresh policy unconfigurable.
+        # The 60/120 wobble is instead addressed on the SF side; the page
+        # works with the panel's two modes once the donor's synthetic Auto
+        # entry is omitted from the feature XMLs.
 
     # vendor.oplus.hardware.oplusSensor/ISensorFeature has no provider on
     # this device; declaring it makes servicemanager+init log an error
@@ -1817,6 +1849,22 @@ def _patch_megvii_thread_priority(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _patch_megvii_worker_affinity(data: bytes) -> bytes:
+    # Mask arguments immediately before BL sched_setaffinity wrapper (0x18dec).
+    # Keep the separate mgu_2pd path and Android's process cpusets untouched.
+    sites = {
+        0x156CC: bytes.fromhex('e003142ac70d0094'),  # prepare
+        0x21114: bytes.fromhex('0001403935dfff97'),  # compare
+        0x29AA8: bytes.fromhex('00014039d0bcff97'),  # detect / extract2
+    }
+    if not all(data.startswith(code, pos) for pos, code in sites.items()):
+        return data
+    out = bytearray(data)
+    for pos in sites:
+        out[pos:pos+4] = bytes.fromhex('e0018052')  # mov w0, #0x0f (CPUs 0-3)
+    return bytes(out)
+
+
 def _install_a52sxq_face_unlock(
     ctx: PatchContext, stock_root: str | None = None
 ) -> None:
@@ -1859,6 +1907,7 @@ def _install_a52sxq_face_unlock(
                     with open(target, "rb") as f:
                         original = f.read()
                     patched = _patch_megvii_thread_priority(original)
+                    patched = _patch_megvii_worker_affinity(patched)
                     if patched != original:
                         with open(target, "wb") as f:
                             f.write(patched)
@@ -2070,6 +2119,50 @@ _CARRIER_CONFIG_ENTRIES = (
 )
 
 
+def _patch_a52sxq_vops_query(out_dir: str) -> bool:
+    # Samsung has no OplusImsRadio. Mirror the missing-stub error before
+    # queueRequest: the donor sends this error but never dequeues its token.
+    path = _find_smali(out_dir, "com/oplus/ims/impl/OplusImsHal.smali")
+    if not path:
+        return False
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    signature = "queryVopsStatus(Landroid/os/Message;)V"
+    match, _ = _method_block(text, signature)
+    if not match or "->queueRequest(Lcom/oplus/ims/impl/IFRequest;)V" not in match.group(0):
+        return False
+    patched, changed = _replace_method_body(text, signature, '''    .locals 3
+
+    if-eqz p1, :done
+    new-instance v0, Lorg/codeaurora/ims/ImsRilException;
+    const/4 v1, 0x1
+    const-string v2, "RADIO_NOT_AVAILABLE"
+    invoke-direct {v0, v1, v2}, Lorg/codeaurora/ims/ImsRilException;-><init>(ILjava/lang/String;)V
+    const/4 v1, 0x0
+    invoke-static {p1, v1, v0}, Landroid/os/AsyncResult;->forMessage(Landroid/os/Message;Ljava/lang/Object;Ljava/lang/Throwable;)Landroid/os/AsyncResult;
+    invoke-virtual {p1}, Landroid/os/Message;->sendToTarget()V
+
+    :done
+    return-void''')
+    if changed:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(patched)
+    return changed
+
+
+def _patch_a52sxq_ims_ext(ctx: PatchContext) -> None:
+    ext = ctx.partition_dirs.get("system_ext")
+    if not ext:
+        return
+    fw = os.path.join(ext, "framework")
+    jar = os.path.join(fw, "oplus-ims-ext.jar")
+    if os.path.isfile(jar) and edit_framework(jar, _patch_a52sxq_vops_query, no_debug_info=True):
+        _remove_stale_profiles(jar)
+        fsops.rmrf(jar + ".fsv_meta")
+        fsops.rmrf(os.path.join(fw, "oat", "arm64", "oplus-ims-ext.*"))
+        ctx.log("Skipped unsupported OPLUS VoPS query on a52sxq")
+
+
 def _patch_a52sxq_carrier_config(ctx: PatchContext) -> None:
     my_region = ctx.partition_dirs.get("my_region")
     if not my_region:
@@ -2118,9 +2211,8 @@ def _patch_a52sxq_carrier_config(ctx: PatchContext) -> None:
 #     through /sys/class/lcd/panel/mask_brightness. There is no SurfaceFlinger
 #     dim layer (the kernel provides one).
 #   * both ColorOS OnScreenFingerprint* icon windows are faded to alpha 0
-#     (hideFpIcon/restoreFpIcon via WindowManagerService.mWindowMap) so the
-#     spot is the top plane. A 25 ms wait then lets the alpha land before
-#     capture.
+#     in the same transaction that shows the spot. Restore both on removal.
+#     Claim mask ownership before publishing the spot on geometry-aware SDE.
 #   * illumination is pre-lit at enrollPreOperation() (onEnrollStart), stays up
 #     between taps, and is torn down on remaining==0 / client change.
 # The Samsung library reports enroll progress as a percentage (rem 98 -> 0), so
@@ -2193,6 +2285,8 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
 .field private final mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
 
 .field private mTouching:Z
+
+.field private mFodTouch:Z
 
 
 # direct methods
@@ -2548,6 +2642,14 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     .line 394
     sput-boolean v2, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->sRegistered:Z
 
+    new-instance v4, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqFodWake;
+
+    sget-object p1, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->sContext:Landroid/content/Context;
+
+    invoke-direct {v4, v3, p1, p2}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqFodWake;-><init>(Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;Landroid/content/Context;Landroid/os/Handler;)V
+
+    invoke-virtual {v4}, Ljava/lang/Thread;->start()V
+
     .line 395
     const-string p0, "Registered optical UDFPS pointer listener"
 
@@ -2582,6 +2684,47 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     return-void
 .end method
 
+.method static cleanupAuthentication(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V
+    .locals 1
+
+    if-eqz p0, :done
+
+    invoke-virtual {p0}, Lcom/android/server/biometrics/sensors/BiometricScheduler;->getCurrentClient()Lcom/android/server/biometrics/sensors/BaseClientMonitor;
+
+    move-result-object v0
+
+    if-eqz v0, :clean
+
+    instance-of v0, v0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintAuthenticationClient;
+
+    if-eqz v0, :done
+
+    :clean
+    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->forceCleanup()V
+
+    :done
+    return-void
+.end method
+
+.method final cleanupLostFodClient()V
+    .locals 1
+
+    iget-object v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+    if-eqz v0, :done
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/BiometricScheduler;->getCurrentClient()Lcom/android/server/biometrics/sensors/BaseClientMonitor;
+
+    move-result-object v0
+
+    if-nez v0, :done
+
+    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->forceCleanup()V
+
+    :done
+    return-void
+.end method
+
 .method public static forceCleanup()V
     .locals 0
 
@@ -2594,8 +2737,6 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
 
 .method static hideIllumination()V
     .locals 4
-
-    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->restoreFpIcon()V
 
     .line 261
     sget-object v0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->sLock:Ljava/lang/Object;
@@ -2740,7 +2881,8 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     :goto_1
     if-eqz v2, :cond_2
 
-    .line 238
+    const/high16 v4, 0x3f800000    # 1.0f
+    invoke-static {v4, v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->setFpIconAlpha(FLandroid/view/SurfaceControl$Transaction;)V
     invoke-virtual {v0}, Landroid/view/SurfaceControl$Transaction;->apply()V
 
     .line 240
@@ -3284,6 +3426,97 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     return-void
 .end method
 
+.method final claimFodTouch(Z)Z
+    .locals 1
+
+    iget-boolean v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mTouching:Z
+
+    if-ne v0, p1, :cond_0
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :cond_0
+    if-nez p1, :cond_1
+
+    iget-boolean v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mFodTouch:Z
+
+    if-nez v0, :cond_1
+
+    const/4 v0, 0x0
+
+    return v0
+
+    :cond_1
+    iput-boolean p1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mTouching:Z
+
+    iput-boolean p1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mFodTouch:Z
+
+    const/4 v0, 0x1
+
+    return v0
+.end method
+
+.method final dispatchFodTouch(Z)V
+    .locals 2
+
+    iget-object v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mExt:Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;
+
+    if-eqz p1, :cond_1
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->dispatchTouchDown()V
+
+    goto :goto_0
+
+    :cond_1
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->dispatchTouchUp()V
+
+    :goto_0
+    return-void
+.end method
+
+.method final keyguardClient()Ljava/lang/Object;
+    .locals 3
+
+    iget-object v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+    if-eqz v0, :cond_0
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/BiometricScheduler;->getCurrentClient()Lcom/android/server/biometrics/sensors/BaseClientMonitor;
+
+    move-result-object v0
+
+    goto :goto_0
+
+    :cond_0
+    const/4 v0, 0x0
+
+    :goto_0
+    instance-of v1, v0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintAuthenticationClient;
+
+    if-eqz v1, :cond_1
+
+    const-string v1, "com.android.systemui"
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/BaseClientMonitor;->getOwnerString()Ljava/lang/String;
+
+    move-result-object v2
+
+    invoke-virtual {v1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_1
+
+    return-object v0
+
+    :cond_1
+    const/4 v0, 0x0
+
+    return-object v0
+.end method
+
 .method static readActualMaskBrightness()I
     .locals 2
 
@@ -3749,15 +3982,13 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     .line 194
     invoke-virtual {v9, v8}, Landroid/view/SurfaceControl$Transaction;->show(Landroid/view/SurfaceControl;)Landroid/view/SurfaceControl$Transaction;
 
-    .line 195
-    invoke-virtual {v9}, Landroid/view/SurfaceControl$Transaction;->apply()V
+    invoke-static {v7, v9}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->setFpIconAlpha(FLandroid/view/SurfaceControl$Transaction;)V
 
-    # The Samsung SDE never self-arms the FOD mask from the plane: without
-    # an explicit mask_brightness write, actual_mask_brightness stays 0 and
-    # every capture is dark (BAD_QUALITY 39 on the final enrollment tap).
+    # A geometry-triggered mask is auto-cleared if HWC drops the plane
+    # for even one frame. Claim sysfs ownership before the first commit.
     invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->writeMaskEnrollValue()V
-
-    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->hideFpIcon()V
+    invoke-virtual {v9}, Landroid/view/SurfaceControl$Transaction;->apply()V
+    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->waitForSpot()V
 
     .line 196
     invoke-virtual {v9}, Landroid/view/SurfaceControl$Transaction;->close()V
@@ -3892,6 +4123,8 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     :try_start_d
     const-string v0, "A52sxqUdfps"
 
+    # apply() can fail after we armed the panel.
+    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->writeMaskBrightnessZero()V
     const-string v4, "showIllumination failed"
 
     invoke-static {v0, v4, p0}, Landroid/util/Slog;->w(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
@@ -4116,6 +4349,29 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
 
 # virtual methods
 .method public onPointerEvent(Landroid/view/MotionEvent;)V
+    .locals 1
+
+    monitor-enter p0
+
+    :start
+    invoke-direct {p0, p1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->handlePointer(Landroid/view/MotionEvent;)V
+
+    :end
+    .catchall {:start .. :end} :failed
+
+    monitor-exit p0
+
+    return-void
+
+    :failed
+    move-exception v0
+
+    monitor-exit p0
+
+    throw v0
+.end method
+
+.method private handlePointer(Landroid/view/MotionEvent;)V
     .locals 9
 
     .line 427
@@ -4171,6 +4427,8 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     :cond_1
     :try_start_2
     iput-boolean v1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mTouching:Z
+
+    iput-boolean v1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mFodTouch:Z
 
     .line 436
     invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->forceCleanup()V
@@ -4347,6 +4605,8 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     .line 467
     iput-boolean v1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mTouching:Z
 
+    iput-boolean v1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->mFodTouch:Z
+
     .line 468
     invoke-direct {p0, v1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->postDispatch(Z)V
     :try_end_4
@@ -4376,9 +4636,19 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
 .method static hideFpIcon()V
     .locals 2
 
+    # Enrollment can reuse a lit spot after SystemUI recreated its icons.
+    new-instance v1, Landroid/view/SurfaceControl$Transaction;
+    invoke-direct {v1}, Landroid/view/SurfaceControl$Transaction;-><init>()V
     const/4 v0, 0x0
+    invoke-static {v0, v1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->setFpIconAlpha(FLandroid/view/SurfaceControl$Transaction;)V
+    invoke-virtual {v1}, Landroid/view/SurfaceControl$Transaction;->apply()V
+    invoke-virtual {v1}, Landroid/view/SurfaceControl$Transaction;->close()V
+    invoke-static {}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->waitForSpot()V
+    return-void
+.end method
 
-    invoke-static {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->setFpIconAlpha(F)V
+.method private static waitForSpot()V
+    .locals 2
 
     :try_start_hf_sleep
     const-wide/16 v0, 0x19
@@ -4391,17 +4661,7 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
     return-void
 .end method
 
-.method static restoreFpIcon()V
-    .locals 1
-
-    const/high16 v0, 0x3f800000    # 1.0f
-
-    invoke-static {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->setFpIconAlpha(F)V
-
-    return-void
-.end method
-
-.method private static setFpIconAlpha(F)V
+.method private static setFpIconAlpha(FLandroid/view/SurfaceControl$Transaction;)V
     .locals 9
 
     :try_start_fi
@@ -4496,15 +4756,7 @@ _A52SXQ_UDFPS_HELPER_SMALI = r""".class public Lcom/android/server/biometrics/se
 
     check-cast v5, Landroid/view/SurfaceControl;
 
-    new-instance v6, Landroid/view/SurfaceControl$Transaction;
-
-    invoke-direct {v6}, Landroid/view/SurfaceControl$Transaction;-><init>()V
-
-    invoke-virtual {v6, v5, p0}, Landroid/view/SurfaceControl$Transaction;->setAlpha(Landroid/view/SurfaceControl;F)Landroid/view/SurfaceControl$Transaction;
-
-    invoke-virtual {v6}, Landroid/view/SurfaceControl$Transaction;->apply()V
-
-    invoke-virtual {v6}, Landroid/view/SurfaceControl$Transaction;->close()V
+    invoke-virtual {p1, v5, p0}, Landroid/view/SurfaceControl$Transaction;->setAlpha(Landroid/view/SurfaceControl;F)Landroid/view/SurfaceControl$Transaction;
 
     add-int/lit8 v4, v4, 0x1
 
@@ -4773,13 +5025,24 @@ def _patch_a52sxq_udfps_bridge(out_dir: str) -> bool:
 
     changed = False
     aidl_dir = os.path.dirname(provider)
-    for filename, content in (
+    entries = [
         ("A52sxqUdfpsHelper.smali", _A52SXQ_UDFPS_HELPER_SMALI),
         (
             "A52sxqUdfpsHelper$1.smali",
             _A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI,
         ),
-    ):
+    ]
+    # Generated by a52sxq_fod/build.sh (javac/d8/baksmali); the main file
+    # must exist or none of the wake classes are installed.
+    fod_dir = os.path.join(os.path.dirname(__file__), "a52sxq_fod", "smali")
+    wake_files = sorted(glob.glob(os.path.join(fod_dir, "A52sxqFodWake*.smali")))
+    wake_main = os.path.join(fod_dir, "A52sxqFodWake.smali")
+    if not os.path.isfile(wake_main):
+        raise FileNotFoundError(wake_main)
+    for wake_path in wake_files:
+        with open(wake_path, "r") as f:
+            entries.append((os.path.basename(wake_path), f.read()))
+    for filename, content in entries:
         target = os.path.join(aidl_dir, filename)
         existing = None
         if os.path.isfile(target):
@@ -4915,6 +5178,23 @@ def _patch_a52sxq_udfps_bridge(out_dir: str) -> bool:
             "getEnrollmentTotalTimes(I)I",
             total_injection,
             min_locals=2,
+        )
+        changed = changed or did
+
+    # Successful authentication can retire the client before the TSP release.
+    if ":cond_a52sxq_auth_not_done" not in text:
+        auth_cleanup = (
+            "\n    if-eqz p2, :cond_a52sxq_auth_not_done\n\n"
+            "    move-object/from16 v0, p0\n\n"
+            f"    iget-object v0, v0, {cls}->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;\n\n"
+            f"    invoke-static {{v0}}, {helper}->cleanupAuthentication(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V\n\n"
+            "    :cond_a52sxq_auth_not_done\n"
+        )
+        text, did = _inject_after_method_locals(
+            text,
+            "onAuthenticated(IIILjava/util/ArrayList;)Z",
+            auth_cleanup,
+            min_locals=1,
         )
         changed = changed or did
 
@@ -8225,6 +8505,9 @@ def _patch_a52sxq_selinux_enforcing(
     if os.path.isfile(avcs_path):
         with open(avcs_path, "r", errors="surrogateescape") as f:
             boot_avcs = f.read().strip("\n")
+        for line_number, line in enumerate(boot_avcs.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                raise ValueError(f"{avcs_path}:{line_number}: CIL comments must start with ';'")
     for cil in ("system_ext_sepolicy.cil", "system_ext_sepolicy_debug.cil"):
         path = os.path.join(system_ext, "etc", "selinux", cil)
         if not os.path.isfile(path):
