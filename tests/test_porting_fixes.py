@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -6103,3 +6104,174 @@ def test_a52sxq_mkfs_workers_flag():
     )
     assert flag == f"--workers={os.cpu_count() or 1}"
     assert _mkfs_erofs_workers_flag("usage: mkfs.erofs [options]") is None
+
+
+_SUBSYS_SMALI = """.class Lcom/oplus/internal/ClientMessengerHelper$1;
+.super Ljava/lang/Object;
+
+.method public whitelist test-api run()V
+    .locals 4
+
+    iget-object v0, p0, Lcom/oplus/internal/ClientMessengerHelper$1;->val$serviceName:Ljava/lang/String;
+
+    invoke-static {v0}, Landroid/os/ServiceManager;->waitForService(Ljava/lang/String;)Landroid/os/IBinder;
+
+    iget-object v0, p0, Lcom/oplus/internal/ClientMessengerHelper$1;->this$0:Lcom/oplus/internal/ClientMessengerHelper;
+
+    invoke-static {v0}, Lcom/oplus/internal/ClientMessengerHelper;->-$$Nest$fgetmServiceInfoMap(Lcom/oplus/internal/ClientMessengerHelper;)Ljava/util/HashMap;
+
+    move-result-object v0
+
+    return-void
+.end method
+"""
+
+
+def _write_subsys_fixture(out_dir):
+    target = (
+        out_dir / "smali" / "com" / "oplus" / "internal"
+        / "ClientMessengerHelper$1.smali"
+    )
+    target.parent.mkdir(parents=True)
+    target.write_text(_SUBSYS_SMALI)
+    return target
+
+
+def test_patch_a52sxq_subsys_wait(tmp_path):
+    from port.oplus import _patch_a52sxq_subsys_wait
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    target = _write_subsys_fixture(out_dir)
+
+    assert _patch_a52sxq_subsys_wait(str(out_dir)) is True
+    text = target.read_text()
+    assert "checkService(Ljava/lang/String;)Landroid/os/IBinder;" in text
+    assert "waitForService" not in text
+    assert "if-nez v0, :cond_a52_subsys_up" in text
+    assert ":cond_a52_subsys_up" in text
+    # happy path continues into the original iget-object overwrite
+    up = text.index(":cond_a52_subsys_up")
+    assert "iget-object v0," in text[up:]
+
+    # idempotent: second run changes nothing
+    assert _patch_a52sxq_subsys_wait(str(out_dir)) is False
+
+
+def test_patch_a52sxq_subsys_wait_missing(tmp_path):
+    from port.oplus import _patch_a52sxq_subsys_wait
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    assert _patch_a52sxq_subsys_wait(str(out_dir)) is False
+
+
+def _network_stack_smali(method_prefix, lambda_ctor):
+    return (
+        ".class Lcom/oplus/network/OplusNetworkStackManager;\n"
+        ".super Ljava/lang/Object;\n"
+        "\n"
+        + method_prefix
+        + " initService()V\n"
+        "    .locals 4\n"
+        "\n"
+        '    const-string v0, "oplusnetworkstack"\n'
+        "\n"
+        "    invoke-static {v0}, Lcom/oplus/wrapper/os/ServiceManager;->getService(Ljava/lang/String;)Landroid/os/IBinder;\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    invoke-static {v0}, Lcom/oplus/network/IOplusNetworkStack$Stub;->asInterface(Landroid/os/IBinder;)Lcom/oplus/network/IOplusNetworkStack;\n"
+        "\n"
+        "    move-result-object v1\n"
+        "\n"
+        "    sput-object v1, Lcom/oplus/network/OplusNetworkStackManager;->sNetworkStackService:Lcom/oplus/network/IOplusNetworkStack;\n"
+        "\n"
+        '    const-string v2, "OplusNetworkStackManager"\n'
+        "\n"
+        "    if-eqz v1, :cond_0\n"
+        "\n"
+        "    :try_start_0\n"
+        '    const-string v1, "registerTcpScoreChange start!"\n'
+        "\n"
+        "    invoke-static {v2, v1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I\n"
+        "\n"
+        "    invoke-static {}, Lcom/oplus/network/OplusNetworkStackManager;->initCallBack()V\n"
+        "\n"
+        "    return-void\n"
+        "\n"
+        "    :catch_0\n"
+        '    const-string v0, "registerTcpScoreChange fail!"\n'
+        "\n"
+        "    invoke-static {v2, v0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I\n"
+        "\n"
+        "    return-void\n"
+        "\n"
+        "    :cond_0\n"
+        '    const-string v0, "initService mNetworkStackService is null, try again in 10s"\n'
+        "\n"
+        "    invoke-static {v2, v0}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I\n"
+        "\n"
+        "    sget-object v0, Lcom/oplus/network/OplusNetworkStackManager;->sHandler:Landroid/os/Handler;\n"
+        "\n"
+        + lambda_ctor
+        + "\n"
+        "    const-wide/16 v2, 0x2710\n"
+        "\n"
+        "    invoke-virtual {v0, v1, v2, v3}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+
+_WIFI_SHAPE = _network_stack_smali(
+    ".method public static",
+    "    new-instance v1, Lcom/oplus/network/OplusNetworkStackManager$$ExternalSyntheticLambda1;\n\n"
+    "    const/4 v2, 0x0\n\n"
+    "    invoke-direct {v1, v2}, Lcom/oplus/network/OplusNetworkStackManager$$ExternalSyntheticLambda1;-><init>(I)V",
+)
+_TELEPHONY_SHAPE = _network_stack_smali(
+    ".method private static",
+    "    new-instance v1, Lcom/oplus/network/OplusNetworkStackManager$$ExternalSyntheticLambda1;\n\n"
+    "    invoke-direct {v1}, Lcom/oplus/network/OplusNetworkStackManager$$ExternalSyntheticLambda1;-><init>()V",
+)
+
+
+def _write_network_stack_fixture(out_dir, shape):
+    target = (
+        out_dir / "smali" / "com" / "oplus" / "network"
+        / "OplusNetworkStackManager.smali"
+    )
+    target.parent.mkdir(parents=True)
+    target.write_text(shape)
+    return target
+
+
+def test_patch_a52sxq_network_stack_retry(tmp_path):
+    from port.oplus import _patch_a52sxq_network_stack_retry
+
+    for shape in (_WIFI_SHAPE, _TELEPHONY_SHAPE):
+        out_dir = tmp_path / ("out_wifi" if shape is _WIFI_SHAPE else "out_tel")
+        out_dir.mkdir()
+        target = _write_network_stack_fixture(out_dir, shape)
+
+        assert _patch_a52sxq_network_stack_retry(str(out_dir)) is True
+        text = target.read_text()
+        assert "try again in 10s" not in text
+        assert "postDelayed" not in text
+        # happy path untouched: initCallBack still there, cond_0 -> bare return
+        assert "invoke-static {}, Lcom/oplus/network/OplusNetworkStackManager;->initCallBack()V" in text
+        assert re.search(r":cond_0\n    return-void\n\.end method", text)
+        assert "if-eqz v1, :cond_0" in text
+
+        # idempotent
+        assert _patch_a52sxq_network_stack_retry(str(out_dir)) is False
+
+
+def test_patch_a52sxq_network_stack_retry_missing(tmp_path):
+    from port.oplus import _patch_a52sxq_network_stack_retry
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    assert _patch_a52sxq_network_stack_retry(str(out_dir)) is False

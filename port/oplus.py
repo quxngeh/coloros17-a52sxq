@@ -9468,6 +9468,99 @@ def _patch_a52sxq_noisy_services_and_logs(ctx: PatchContext) -> None:
     )
 
 
+def _patch_a52sxq_subsys_wait(out_dir: str) -> bool:
+    """Stop the ISubsysRadio infinite wait: subsystem-framework's
+    ClientMessengerHelper blocks 4 threads in ServiceManager.waitForService
+    for a OnePlus-only vendor service that never exists on the Samsung
+    stack. Probe once with checkService and give up silently instead."""
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com", "oplus", "internal", "ClientMessengerHelper$1.smali"
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    m = re.search(r"\.method public whitelist test-api run\(\)V.*?^\.end method", text, re.S | re.M)
+    if not m:
+        m = re.search(r"\.method\S* run\(\)V.*?^\.end method", text, re.S | re.M)
+    if not m:
+        return False
+    body = m.group(0)
+    if "checkService" in body:
+        return False
+    invoke = (
+        "    invoke-static {v0}, Landroid/os/ServiceManager;"
+        "->waitForService(Ljava/lang/String;)Landroid/os/IBinder;\n"
+    )
+    if body.count(invoke) != 1:
+        return False
+    after = body.split(invoke, 1)[1]
+    # v0 must be clobbered by the next real instruction before the binder
+    # result is ever consumed, so dropping the wait result is safe.
+    nxt = after.lstrip("\n").lstrip()
+    if not nxt.startswith("iget-object v0,"):
+        return False
+    replacement = (
+        "    invoke-static {v0}, Landroid/os/ServiceManager;"
+        "->checkService(Ljava/lang/String;)Landroid/os/IBinder;\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    if-nez v0, :cond_a52_subsys_up\n"
+        "\n"
+        "    return-void\n"
+        "\n"
+        "    :cond_a52_subsys_up\n"
+    )
+    new_body = body.replace(invoke, replacement, 1)
+    text = text[: m.start()] + new_body + text[m.end():]
+    with open(target, "w") as f:
+        f.write(text)
+    return True
+
+
+def _patch_a52sxq_network_stack_retry(out_dir: str) -> bool:
+    """Stop the OplusNetworkStackManager 10s retry loop: oplusnetworkstack
+    is a OnePlus vendor service absent on the Samsung stack, so the null
+    branch reschedules itself every 10s forever. Turn the missing-service
+    branch into a silent return; the happy path is untouched."""
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com", "oplus", "network", "OplusNetworkStackManager.smali"
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    m = re.search(
+        r"\.method(?: public| private)+ static initService\(\)V\n.*?^\.end method",
+        text,
+        re.S | re.M,
+    )
+    if not m:
+        return False
+    body = m.group(0)
+    if "initService mNetworkStackService is null, try again in 10s" not in body:
+        return False
+    retry = re.compile(
+        r"\n(    :cond_0\n).*?(    return-void\n)(\.end method)",
+        re.S,
+    )
+    rm = retry.search(body)
+    if not rm or "postDelayed" not in rm.group(0):
+        return False
+    new_body = body[: rm.start()] + "\n" + rm.group(1) + "    return-void\n" + rm.group(3) + body[rm.end():]
+    text = text[: m.start()] + new_body + text[m.end():]
+    with open(target, "w") as f:
+        f.write(text)
+    return True
+
+
 def _patch_oos17_frameworks(
     ctx: PatchContext, *, version_label: str | None = None
 ) -> None:
@@ -9648,6 +9741,47 @@ def _patch_oos17_frameworks(
             _remove_stale_profiles(oplus_jar)
         fsops.rmrf(os.path.join(fw_dir, "oat", "arm64", "oplus-services.*"))
         fsops.rmrf(os.path.join(fw_dir, "oplus-services.jar.fsv_meta"))
+
+    subsys_jar = os.path.join(fw_dir, "subsystem-framework.jar")
+    if os.path.isfile(subsys_jar) and edit_framework(
+        subsys_jar, _patch_a52sxq_subsys_wait, no_debug_info=True
+    ):
+        _remove_stale_profiles(subsys_jar)
+        fsops.rmrf(subsys_jar + ".fsv_meta")
+        fsops.rmrf(os.path.join(fw_dir, "boot-subsystem-framework.*"))
+        fsops.rmrf(os.path.join(fw_dir, "arm64", "boot-subsystem-framework.*"))
+        fsops.rmrf(
+            os.path.join(fw_dir, "oat", "arm64", "subsystem-framework.*")
+        )
+        ctx.log("Patched ISubsysRadio wait out of subsystem-framework")
+
+    ext = ctx.partition_dirs.get("system_ext")
+    if ext:
+        fw_ext = os.path.join(ext, "framework")
+        for jar_name, oat_globs in (
+            (
+                "oplus-wifi-service.jar",
+                ("oplus-wifi-service.*",),
+            ),
+            (
+                "oplus-telephony-common.jar",
+                (
+                    "oplus-telephony-common.odex*",
+                    "oplus-telephony-common.vdex*",
+                ),
+            ),
+        ):
+            jar = os.path.join(fw_ext, jar_name)
+            if os.path.isfile(jar) and edit_framework(
+                jar, _patch_a52sxq_network_stack_retry, no_debug_info=True
+            ):
+                _remove_stale_profiles(jar)
+                fsops.rmrf(jar + ".fsv_meta")
+                for glob_pat in oat_globs:
+                    fsops.rmrf(
+                        os.path.join(fw_ext, "oat", "arm64", glob_pat)
+                    )
+                ctx.log("Patched OplusNetworkStack retry out of " + jar_name)
 
 
 def patch(ctx: PatchContext) -> None:
