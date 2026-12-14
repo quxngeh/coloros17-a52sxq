@@ -5,11 +5,11 @@ import subprocess
 
 import pytest
 
-import fsops
+from port.core import fsops
 
-from tools.image.contexts import _expand_alternation_rules
-from tools.porting.context import PatchContext
-from tools.porting.vendors import detect_rom_type
+from port.image.contexts import _expand_alternation_rules
+from port.core.context import PatchContext
+from port.core.vendors import detect_rom_type
 
 
 def test_expand_alternation_rules():
@@ -51,19 +51,9 @@ def test_oplus_brand_detects_coloros(tmp_path):
     assert ctx.rom_type == "coloros"
 
 
-def test_coloros_android17_patch_symlink_resolves_to_oxygenos():
-    repo = Path(__file__).resolve().parents[1]
-
-    coloros = repo / "patches" / "37" / "coloros"
-
-    assert coloros.is_symlink()
-    assert (
-        coloros.resolve() == (repo / "patches" / "37" / "oxygenos").resolve()
-    )
-
 
 def test_oplus_battery_service_defensive_smali_patch(tmp_path):
-    from tools.porting.vendors.oplus import _patch_oplus_battery_service
+    from port.oplus import _patch_oplus_battery_service
 
     smali_root = tmp_path / "smali"
     package_dir = (
@@ -199,7 +189,7 @@ def test_oplus_battery_service_defensive_smali_patch(tmp_path):
             [
                 "java",
                 "-jar",
-                str(repo / "tools" / "apktool" / "apktool.jar"),
+                str(repo / "prebuilts" / "apktool" / "apktool.jar"),
                 "b",
                 "-o",
                 str(tmp_path / "battery-test.apk"),
@@ -220,7 +210,7 @@ def test_oplus_battery_service_defensive_smali_patch(tmp_path):
 
 
 def test_battery_patch_call_insertion_fallbacks_and_int_boolean_type():
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _battery_helpers_smali,
         _insert_battery_patch_call,
     )
@@ -292,7 +282,7 @@ def test_battery_patch_call_insertion_fallbacks_and_int_boolean_type():
 
 
 def test_a52sxq_bpf_file_contexts_and_init_mounts():
-    from tools.image.contexts import EXTRA_FILE_CONTEXTS
+    from port.image.contexts import EXTRA_FILE_CONTEXTS
 
     assert (
         "/system/bin/netbpfload_a52sxq     u:object_r:bpfloader_exec:s0"
@@ -306,13 +296,7 @@ def test_a52sxq_bpf_file_contexts_and_init_mounts():
     repo = Path(__file__).resolve().parents[1]
     init_rc = (
         repo
-        / "patches"
-        / "37"
-        / "oxygenos"
-        / "system"
-        / "etc"
-        / "init"
-        / "init.a52sxq.rc"
+        / "device" / "a52sxq" / "init" / "init.a52sxq.rc"
     ).read_text()
     assert (
         "on post-fs-data && property:ro.product.vendor.device=a52sxq"
@@ -333,7 +317,7 @@ def test_a52sxq_bpf_file_contexts_and_init_mounts():
 
 
 def test_prepare_a52sxq_bpf_compat_real_tethering_apex(tmp_path):
-    from tools.porting.vendors.oplus import _prepare_a52sxq_bpf_compat
+    from port.oplus import _prepare_a52sxq_bpf_compat
 
     apex_src = Path("/tmp/cos17_bpf/com.android.tethering.apex")
     if not apex_src.is_file():
@@ -391,7 +375,7 @@ def test_prepare_a52sxq_bpf_compat_real_tethering_apex(tmp_path):
 
 
 def test_replace_wait_for_service_dynamic_and_declared(tmp_path):
-    from tools.porting.vendors.oplus import _replace_wait_for_service
+    from port.oplus import _replace_wait_for_service
 
     dynamic = tmp_path / "OplusEngineerFwService.smali"
     dynamic.write_text(
@@ -418,7 +402,7 @@ def test_replace_wait_for_service_dynamic_and_declared(tmp_path):
 
 
 def test_replace_wait_for_service_keeps_installd(tmp_path):
-    from tools.porting.vendors.oplus import _replace_wait_for_service
+    from port.oplus import _replace_wait_for_service
 
     keep = tmp_path / "Installer.smali"
     keep.write_text(
@@ -440,7 +424,7 @@ def test_replace_wait_for_service_keeps_installd(tmp_path):
 
 
 def test_game_gpu_on_boot_completed_overloads_stubbed():
-    from tools.porting.vendors.oplus import _stub_void_method_overloads
+    from port.oplus import _stub_void_method_overloads
 
     text = (
         ".method public onBootCompleted()V\n"
@@ -469,7 +453,7 @@ def test_game_gpu_on_boot_completed_overloads_stubbed():
 def test_nfc_oplus_apk_removed_instead_of_resigned(tmp_path):
     import zipfile
 
-    from tools.porting.vendors.oplus import _patch_nfc_crash
+    from port.oplus import _patch_nfc_crash
 
     system_image = tmp_path / "system_image"
     nfc_dir = system_image / "system" / "priv-app" / "NfcNci"
@@ -495,21 +479,11 @@ def test_a52sxq_init_provisions_without_disabling_smooth_corners():
     repo = Path(__file__).resolve().parents[1]
     init_rc = (
         repo
-        / "patches"
-        / "37"
-        / "oxygenos"
-        / "system"
-        / "etc"
-        / "init"
-        / "init.a52sxq.rc"
+        / "device" / "a52sxq" / "init" / "init.a52sxq.rc"
     ).read_text()
     script = (
         repo
-        / "patches"
-        / "37"
-        / "oxygenos"
-        / "system"
-        / "bin"
+        / "device" / "a52sxq" / "bin"
         / "a52sxq-boot-setup.sh"
     )
     script_text = script.read_text()
@@ -558,7 +532,7 @@ def test_a52sxq_init_provisions_without_disabling_smooth_corners():
 
 
 def test_bluetooth_ldac_patch_and_a52sxq_offload_cap_mirror(tmp_path):
-    from tools.porting.vendors.oplus import _patch_bluetooth_ldac
+    from port.oplus import _patch_bluetooth_ldac
 
     system_image = tmp_path / "system_image"
     lib_dir = system_image / "system" / "lib64"
@@ -583,7 +557,7 @@ def test_bluetooth_ldac_patch_and_a52sxq_offload_cap_mirror(tmp_path):
 
     repo = Path(__file__).resolve().parents[1]
     rw_system = (
-        repo / "patches" / "37" / "oxygenos" / "rw-system-add.sh"
+        repo / "device" / "a52sxq" / "rw-system-add.sh"
     ).read_text()
     assert (
         'bt_cap="$(getprop persist.vendor.bt.a2dp_offload_cap)"' in rw_system
@@ -597,7 +571,7 @@ def test_bluetooth_ldac_patch_and_a52sxq_offload_cap_mirror(tmp_path):
 def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
     import xml.etree.ElementTree as ET
 
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _apply_a52sxq_device_info,
         _clean_op15_overlays_and_features,
     )
@@ -702,7 +676,7 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
 def test_a52sxq_setprop_and_device_name():
     repo = Path(__file__).resolve().parents[1]
     rw_system = (
-        repo / "patches" / "37" / "oxygenos" / "rw-system-add.sh"
+        repo / "device" / "a52sxq" / "rw-system-add.sh"
     ).read_text()
     a52sxq_block = rw_system.split(
         'if [ "$vendor_device" = "a52sxq" ]; then', 1
@@ -735,7 +709,7 @@ def test_a52sxq_setprop_and_device_name():
     assert "disable_backpressure" not in a52sxq_block
 
     system_prop = (
-        repo / "patches" / "37" / "oxygenos" / "system.prop"
+        repo / "device" / "a52sxq" / "system.prop"
     ).read_text()
     assert "debug.stagefright.ccodec=4" in system_prop
     assert "debug.sf.enable_adpf_cpu_hint=true" in system_prop
@@ -756,11 +730,7 @@ def test_a52sxq_display_overlay_apk(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     apk = (
         repo
-        / "patches"
-        / "37"
-        / "oxygenos"
-        / "product"
-        / "overlay"
+        / "device" / "a52sxq" / "overlay"
         / "A52sxqDisplayOverlay.apk"
     )
     assert apk.is_file(), (
@@ -826,7 +796,7 @@ def test_config_json_minimal_stock_preserving_debloat():
 
     repo = Path(__file__).resolve().parents[1]
     config = json.loads(
-        (repo / "patches" / "37" / "oxygenos" / "config.json").read_text()
+        (repo / "device" / "a52sxq" / "config.json").read_text()
     )
     assert config["debloat"] == {
         "my_product": {"app": ["OplusCamera"]},
@@ -837,7 +807,7 @@ def test_config_json_minimal_stock_preserving_debloat():
 
 
 def test_edit_framework_removes_stale_prof(tmp_path):
-    from tools.porting.vendors.oplus import _remove_stale_profiles
+    from port.oplus import _remove_stale_profiles
 
     jar = tmp_path / "services.jar"
     jar.write_bytes(b"jar")
@@ -850,7 +820,7 @@ def test_edit_framework_removes_stale_prof(tmp_path):
     assert not prof.exists()
 
     repo = Path(__file__).resolve().parents[1]
-    source = (repo / "tools" / "porting" / "vendors" / "oplus.py").read_text()
+    source = (repo / "port" / "oplus.py").read_text()
     assert (
         "if edit_framework(services_jar, edit_services, no_debug_info=True):"
         in source
@@ -863,13 +833,13 @@ def test_edit_framework_removes_stale_prof(tmp_path):
     assert "_remove_stale_profiles(oplus_jar)" in source
 
     framework_source = (
-        repo / "tools" / "porting" / "framework.py"
+        repo / "port" / "core" / "framework.py"
     ).read_text()
     assert "-> bool:" in framework_source
 
 
 def test_remove_stale_profiles_noop_without_prof(tmp_path):
-    from tools.porting.vendors.oplus import _remove_stale_profiles
+    from port.oplus import _remove_stale_profiles
 
     jar = tmp_path / "oplus-services.jar"
     jar.write_bytes(b"jar")
@@ -878,7 +848,7 @@ def test_remove_stale_profiles_noop_without_prof(tmp_path):
 
 
 def test_fix_oplus_opex_avbkey(tmp_path):
-    from tools.porting.vendors.oplus import _fix_oplus_opex_avbkey
+    from port.oplus import _fix_oplus_opex_avbkey
 
     system_image = tmp_path / "system_image"
     system_root = system_image / "system"
@@ -915,7 +885,7 @@ def test_fix_oplus_opex_avbkey(tmp_path):
 
 
 def test_fix_oplus_opex_avbkey_noop_without_vendor_key(tmp_path):
-    from tools.porting.vendors.oplus import _fix_oplus_opex_avbkey
+    from port.oplus import _fix_oplus_opex_avbkey
 
     system_image = tmp_path / "system_image"
     system_root = system_image / "system"
@@ -938,7 +908,7 @@ def test_fix_oplus_opex_avbkey_noop_without_vendor_key(tmp_path):
 
 
 def test_block_fingerprint_stale_value_replaced(tmp_path):
-    from tools.porting.vendors.oplus import _apply_a52sxq_device_info
+    from port.oplus import _apply_a52sxq_device_info
 
     system_image = tmp_path / "system_image"
     system_root = system_image / "system"
@@ -970,7 +940,7 @@ def test_block_fingerprint_stale_value_replaced(tmp_path):
 
 
 def test_patch_signature_permission_allowlist(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_signature_permission_allowlist,
     )
 
@@ -1020,7 +990,7 @@ def test_patch_signature_permission_allowlist(tmp_path):
 
 
 def test_patch_signature_permission_allowlist_missing_file(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_signature_permission_allowlist,
     )
 
@@ -1028,7 +998,7 @@ def test_patch_signature_permission_allowlist_missing_file(tmp_path):
 
 
 def test_install_a52sxq_ims_and_nfc(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_ims_and_nfc
+    from port.oplus import _install_a52sxq_ims_and_nfc
 
     stock = tmp_path / "stock"
     ims_file = (
@@ -1104,7 +1074,7 @@ def test_install_a52sxq_ims_and_nfc(tmp_path):
 
 
 def test_install_a52sxq_ims_and_nfc_noop_without_stock(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_ims_and_nfc
+    from port.oplus import _install_a52sxq_ims_and_nfc
 
     system_image = tmp_path / "system_image"
     (system_image / "system").mkdir(parents=True)
@@ -1145,7 +1115,7 @@ def test_a52sxq_stock_ims_nfc_files_exist():
 def test_rw_system_preserves_ims_overlays_and_fingerprint_props():
     repo = Path(__file__).resolve().parents[1]
     rw_system = (
-        repo / "patches" / "37" / "oxygenos" / "rw-system-add.sh"
+        repo / "device" / "a52sxq" / "rw-system-add.sh"
     ).read_text()
 
     overlay_loop = rw_system.split("for overlay in $vendor_overlays", 1)[1]
@@ -1160,14 +1130,14 @@ def test_rw_system_preserves_ims_overlays_and_fingerprint_props():
     assert "setprop persist.sys.block.fingerprint false" in a52sxq_block
 
     system_prop = (
-        repo / "patches" / "37" / "oxygenos" / "system.prop"
+        repo / "device" / "a52sxq" / "system.prop"
     ).read_text()
     assert "vendor.fingerprint.aidl.support=1" in system_prop
     assert "persist.sys.block.fingerprint=false" in system_prop
 
 
 def test_fix_oplus_opex_avbkey_patches_all_three_targets(tmp_path):
-    from tools.porting.vendors.oplus import _fix_oplus_opex_avbkey
+    from port.oplus import _fix_oplus_opex_avbkey
 
     system_image = tmp_path / "system_image"
     system_root = system_image / "system"
@@ -1221,7 +1191,7 @@ def test_fix_oplus_opex_avbkey_patches_all_three_targets(tmp_path):
 
 
 def test_patch_shared_uid_allowlist(tmp_path):
-    from tools.porting.vendors.oplus import _patch_shared_uid_allowlist
+    from port.oplus import _patch_shared_uid_allowlist
 
     smali_dir = tmp_path / "com" / "android" / "server" / "pm"
     smali_dir.mkdir(parents=True)
@@ -1313,7 +1283,7 @@ def test_patch_shared_uid_allowlist(tmp_path):
 
 
 def test_a52sxq_vops_error_before_queue(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_vops_query
+    from port.oplus import _patch_a52sxq_vops_query
     path = tmp_path / 'smali/com/oplus/ims/impl/OplusImsHal.smali'
     path.parent.mkdir(parents=True)
     other = '.method public unrelated()V\n    .locals 0\n    return-void\n.end method\n'
@@ -1328,7 +1298,7 @@ def test_a52sxq_vops_error_before_queue(tmp_path):
 
 
 def test_patch_a52sxq_carrier_config(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_carrier_config
+    from port.oplus import _patch_a52sxq_carrier_config
 
     my_region = tmp_path / "my_region"
     config_dir = my_region / "etc" / "extension"
@@ -1372,7 +1342,7 @@ def test_patch_a52sxq_carrier_config(tmp_path):
 
 
 def test_patch_a52sxq_carrier_config_noop_without_partition(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_carrier_config
+    from port.oplus import _patch_a52sxq_carrier_config
 
     ctx = PatchContext(
         partition_dirs={"system": str(tmp_path)},
@@ -1383,7 +1353,7 @@ def test_patch_a52sxq_carrier_config_noop_without_partition(tmp_path):
 
 
 def test_patch_a52sxq_udfps_bridge(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_udfps_bridge
+    from port.oplus import _patch_a52sxq_udfps_bridge
 
     aidl_dir = (
         tmp_path
@@ -1593,7 +1563,7 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
     # fod_pressed resolves through the tsp symlink to the i2c touchscreen
     # input node labeled sysfs_power_writable; read-only for system_server
     repo = Path(__file__).resolve().parents[1]
-    cil = (repo / "patches/37/oxygenos/a52sxq_boot_avcs.cil").read_text()
+    cil = (repo / "device/a52sxq/sepolicy/a52sxq_boot_avcs.cil").read_text()
     assert not any(line.lstrip().startswith("#") for line in cil.splitlines())
     assert "(allow system_server sysfs_power_writable (file (getattr open read)))" in cil
     assert "sysfs_power_writable (file" in cil
@@ -1605,18 +1575,18 @@ def test_patch_a52sxq_udfps_bridge(tmp_path):
 
 
 def test_optical_udfps_props_and_feature_xml(tmp_path):
-    from tools.porting.vendors.oplus import _apply_a52sxq_device_info
+    from port.oplus import _apply_a52sxq_device_info
 
     repo = Path(__file__).resolve().parents[1]
     system_prop = (
-        repo / "patches" / "37" / "oxygenos" / "system.prop"
+        repo / "device" / "a52sxq" / "system.prop"
     ).read_text()
     assert "persist.vendor.fingerprint.sensor_type=optical" in system_prop
     assert "persist.vendor.fingerprint.optical.iconlocation=263" in system_prop
     assert "persist.vendor.fingerprint.optical.iconsize=238" in system_prop
 
     rw_system = (
-        repo / "patches" / "37" / "oxygenos" / "rw-system-add.sh"
+        repo / "device" / "a52sxq" / "rw-system-add.sh"
     ).read_text()
     a52sxq_block = rw_system.split(
         'if [ "$vendor_device" = "a52sxq" ]; then', 1
@@ -1675,7 +1645,7 @@ def test_optical_udfps_props_and_feature_xml(tmp_path):
 
 def test_udfps_mask_writer_is_argument_free():
     repo = Path(__file__).resolve().parents[1]
-    source = (repo / "tools" / "porting" / "vendors" / "oplus.py").read_text()
+    source = (repo / "port" / "oplus.py").read_text()
     start = source.index(".method private static writeMaskEnrollValue()V")
     end = source.index(".end method", start)
     method = source[start:end]
@@ -1701,7 +1671,7 @@ def test_udfps_mask_writer_is_argument_free():
 
 
 def test_install_a52sxq_ringtones(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_ringtones
+    from port.oplus import _install_a52sxq_ringtones
 
     my_product = tmp_path / "my_product"
     source_root = (
@@ -1751,7 +1721,7 @@ def test_install_a52sxq_ringtones(tmp_path):
 
 
 def test_install_a52sxq_ringtones_noop_without_source(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_ringtones
+    from port.oplus import _install_a52sxq_ringtones
 
     ctx = PatchContext(
         partition_dirs={"system": str(tmp_path)},
@@ -1764,14 +1734,14 @@ def test_install_a52sxq_ringtones_noop_without_source(tmp_path):
 def test_blur_props():
     repo = Path(__file__).resolve().parents[1]
     system_prop = (
-        repo / "patches" / "37" / "oxygenos" / "system.prop"
+        repo / "device" / "a52sxq" / "system.prop"
     ).read_text()
     assert "debug.renderengine.blur_algorithm=kawase" in system_prop
     assert "debug.backdrop.blur.cache.frames=3" in system_prop
     assert "debug.sf.unidraw.blur_throttle_ms=16" in system_prop
 
     rw_system = (
-        repo / "patches" / "37" / "oxygenos" / "rw-system-add.sh"
+        repo / "device" / "a52sxq" / "rw-system-add.sh"
     ).read_text()
     a52sxq_block = rw_system.split(
         'if [ "$vendor_device" = "a52sxq" ]; then', 1
@@ -1782,7 +1752,7 @@ def test_blur_props():
 
 
 def test_patch_a52sxq_carrier_config_qos_keys(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_carrier_config
+    from port.oplus import _patch_a52sxq_carrier_config
 
     my_region = tmp_path / "my_region"
     config_dir = my_region / "etc" / "extension"
@@ -1850,7 +1820,7 @@ def test_patch_a52sxq_carrier_config_qos_keys(tmp_path):
 
 
 def test_patch_a52sxq_fod_services(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_fod_services
+    from port.oplus import _patch_a52sxq_fod_services
 
     wm_dir = tmp_path / "smali_classes4" / "com" / "android" / "server" / "wm"
     wm_dir.mkdir(parents=True)
@@ -1981,13 +1951,13 @@ def test_patch_a52sxq_fod_services(tmp_path):
 
 
 def test_patch_a52sxq_fod_services_noop_missing_files(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_fod_services
+    from port.oplus import _patch_a52sxq_fod_services
 
     assert _patch_a52sxq_fod_services(str(tmp_path)) is False
 
 
 def test_udfps_helper_writes_panel_mask_brightness():
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_SMALI
 
     helper = _A52SXQ_UDFPS_HELPER_SMALI
     # The SDE never arms the FOD finger mask from the spot plane alone: the
@@ -2055,7 +2025,7 @@ def test_udfps_helper_writes_panel_mask_brightness():
 def test_udfps_spot_surface_control_layers():
     import re
 
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_SMALI
 
     helper = _A52SXQ_UDFPS_HELPER_SMALI
     # Samsung FOD gralloc usage (0x400000000 bit 34 + 0x933), allowed by
@@ -2090,7 +2060,7 @@ def test_udfps_spot_surface_control_layers():
 
 
 def test_udfps_helper_only_arms_on_optical_devices():
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_SMALI
 
     helper = _A52SXQ_UDFPS_HELPER_SMALI
     # Every entry point bails out unless the Samsung mask node exists, so the
@@ -2106,7 +2076,7 @@ def test_udfps_helper_only_arms_on_optical_devices():
 
 
 def test_udfps_entry_injection_reads_context(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_udfps_bridge
+    from port.oplus import _patch_a52sxq_udfps_bridge
 
     aidl_dir = (
         tmp_path
@@ -2174,7 +2144,7 @@ def test_udfps_entry_injection_reads_context(tmp_path):
 
 
 def test_patch_a52sxq_plus_key_chord(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_plus_key_chord
+    from port.oplus import _patch_a52sxq_plus_key_chord
 
     policy_dir = (
         tmp_path / "smali_classes2" / "com" / "android" / "server" / "policy"
@@ -2239,13 +2209,13 @@ def test_patch_a52sxq_plus_key_chord(tmp_path):
 
 
 def test_patch_a52sxq_plus_key_chord_noop_missing_file(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_plus_key_chord
+    from port.oplus import _patch_a52sxq_plus_key_chord
 
     assert _patch_a52sxq_plus_key_chord(str(tmp_path)) is False
 
 
 def test_plus_key_branch_directions():
-    from tools.porting.vendors.oplus import _A52SXQ_PLUS_KEY_SMALI
+    from port.oplus import _A52SXQ_PLUS_KEY_SMALI
 
     body = _A52SXQ_PLUS_KEY_SMALI
     # keycode filter jumps INTO the handler only on exact match
@@ -2269,7 +2239,7 @@ def test_plus_key_branch_directions():
 
 
 def test_battery_three_tier_charging():
-    from tools.porting.vendors.oplus import _battery_helpers_smali
+    from port.oplus import _battery_helpers_smali
 
     fields = {
         "mBatteryNotifyCode": "I",
@@ -2326,7 +2296,7 @@ def test_battery_three_tier_charging():
 
 
 def test_udfps_inner_runnable_dispatches_touch():
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI
 
     inner = _A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI
     assert (
@@ -2337,7 +2307,7 @@ def test_udfps_inner_runnable_dispatches_touch():
 
 
 def test_a52sxq_render_update_binary(tmp_path):
-    from tools.a52sxq_port import render_update_binary
+    from port.cli import render_update_binary
 
     script = render_update_binary(5_000_000_000, 1_500_000_000)
     script_path = tmp_path / "update-binary"
@@ -2403,7 +2373,7 @@ def test_a52sxq_render_update_binary(tmp_path):
 
 def test_recovery_erofs_rejects_big_clusters(tmp_path):
     import pytest
-    from tools.a52sxq_port import _check_recovery_erofs
+    from port.cli import _check_recovery_erofs
     image = tmp_path / "system.img"
     raw = bytearray(_write_fake_erofs(image))
     raw[1024 + 12] = 12
@@ -2426,7 +2396,7 @@ def _write_fake_erofs(path: Path, blocks: int = 3) -> bytes:
 
 
 def test_a52sxq_build_twrp_zip(tmp_path):
-    from tools.a52sxq_port import build_twrp_zip
+    from port.cli import build_twrp_zip
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -2494,7 +2464,7 @@ def test_a52sxq_build_twrp_zip(tmp_path):
 
 
 def test_a52sxq_build_twrp_zip_unaligned_system_rejected(tmp_path):
-    from tools.a52sxq_port import build_twrp_zip
+    from port.cli import build_twrp_zip
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -2510,7 +2480,7 @@ def test_a52sxq_build_twrp_zip_unaligned_system_rejected(tmp_path):
 
 
 def test_a52sxq_build_twrp_zip_oversize_guard(tmp_path):
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -2534,7 +2504,7 @@ def test_a52sxq_build_twrp_zip_oversize_guard(tmp_path):
 
 def test_a52sxq_port_never_touches_live_wallpapers():
     import inspect
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     source = inspect.getsource(port)
     # strip comments: intent references are fine, operations are not
@@ -2554,7 +2524,7 @@ def test_a52sxq_port_never_touches_live_wallpapers():
 
 
 def test_a52sxq_port_constants():
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     assert port.SUPER_SIZE == 10_643_046_400
     assert port.SUPER_GROUP == "samsung_dynamic_partitions"
@@ -2642,7 +2612,7 @@ def test_a52sxq_port_constants():
 
 
 def test_a52sxq_launcher_dock_pins_phone_sms_chrome_aperture(tmp_path):
-    from tools.a52sxq_port import _patch_a52sxq_launcher_dock
+    from port.cli import _patch_a52sxq_launcher_dock
 
     stock_hotseat = """<!-- Hotseat (We use the screen as the position of the item in the hotseat) -->
     <favorite
@@ -2709,7 +2679,7 @@ def test_a52sxq_launcher_dock_pins_phone_sms_chrome_aperture(tmp_path):
 
 
 def test_a52sxq_append_props_dedup(tmp_path):
-    from tools.a52sxq_port import _append_props_dedup
+    from port.cli import _append_props_dedup
 
     prop = tmp_path / "build.prop"
     prop.write_text(
@@ -2729,8 +2699,8 @@ def test_a52sxq_append_props_dedup(tmp_path):
 
 
 def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
-    import tools.a52sxq_port as port
-    from tools.porting.vendors import oplus
+    import port.cli as port
+    from port import oplus
 
     # stub the heavy patchers so the layout test runs in milliseconds
     for name in (
@@ -2756,7 +2726,7 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         monkeypatch.setattr(oplus, name, lambda ctx, **_: None)
 
     # record the boot-critical wiring without executing the real patchers
-    from tools.porting import binary, pipeline
+    from port.core import binary, pipeline
 
     monkeypatch.setattr(
         binary, "patch_init", lambda ctx: calls.append("binary.patch_init")
@@ -2931,7 +2901,7 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
 
 
 def test_a52sxq_build_twrp_zip_allow_oversize(tmp_path):
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -2963,7 +2933,7 @@ def test_a52sxq_build_twrp_zip_allow_oversize(tmp_path):
 
 
 def test_a52sxq_render_update_binary_hardened(tmp_path):
-    from tools.a52sxq_port import render_update_binary
+    from port.cli import render_update_binary
 
     script = render_update_binary(4096, 512, "erofs", "ext4", 7, 1)
     script_path = tmp_path / "update-binary"
@@ -2998,6 +2968,8 @@ def test_a52sxq_render_update_binary_hardened(tmp_path):
 
 
 def test_a52sxq_sense_smali_staging_compatibility():
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
+        pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
     sense_root = repo / "a52sxq_stock" / "face" / "sense_smali"
 
@@ -3183,7 +3155,11 @@ def _write_face_sense_fixture(base: Path):
 
 
 def test_patch_a52sxq_face_sense(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_face_sense
+    from port.oplus import _patch_a52sxq_face_sense
+
+    stock_sense = Path(__file__).resolve().parents[1] / "a52sxq_stock/face/sense_smali"
+    if not stock_sense.is_dir():
+        pytest.skip("a52sxq_stock not present")
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -3286,7 +3262,7 @@ def test_patch_a52sxq_face_sense(tmp_path):
 
 
 def test_a52sxq_face_sense_allowlist_entries():
-    from tools.porting.vendors import oplus
+    from port import oplus
 
     assert "co.aospa.sense" in oplus._SIGNATURE_ALLOWLIST_PACKAGES
     assert (
@@ -3296,7 +3272,7 @@ def test_a52sxq_face_sense_allowlist_entries():
 
 
 def test_install_a52sxq_face_unlock(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_face_unlock
+    from port.oplus import _install_a52sxq_face_unlock
 
     stock = tmp_path / "stock"
     face = stock / "face"
@@ -3367,7 +3343,7 @@ def test_install_a52sxq_face_unlock(tmp_path):
 
 
 def test_install_a52sxq_face_unlock_noop_without_stock(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_face_unlock
+    from port.oplus import _install_a52sxq_face_unlock
 
     system_image = tmp_path / "system_image"
     (system_image / "system").mkdir(parents=True)
@@ -3389,13 +3365,13 @@ def test_install_a52sxq_face_unlock_noop_without_stock(tmp_path):
 
 def test_a52sxq_face_sense_system_prop():
     repo = Path(__file__).resolve().parents[1]
-    props = (repo / "patches/37/oxygenos/system.prop").read_text()
+    props = (repo / "device/a52sxq/system.prop").read_text()
 
     assert "ro.face.sense_service=true" in props
 
 
 def test_patch_a52sxq_raise_to_wake(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_raise_to_wake
+    from port.oplus import _patch_a52sxq_raise_to_wake
 
     out_dir = tmp_path / "out"
     policy = out_dir / "smali_classes2/com/android/server/policy"
@@ -3480,7 +3456,7 @@ def test_patch_a52sxq_raise_to_wake(tmp_path):
 
 def test_a52sxq_efficiency_props():
     repo = Path(__file__).resolve().parents[1]
-    props = (repo / "patches/37/oxygenos/system.prop").read_text()
+    props = (repo / "device/a52sxq/system.prop").read_text()
 
     for entry in (
         "persist.log.tag.AudioBoost=S",
@@ -3495,7 +3471,7 @@ def test_a52sxq_efficiency_props():
 
 
 def test_patch_performance_manager_stub(tmp_path):
-    from tools.porting.vendors.oplus import _patch_performance_manager_stub
+    from port.oplus import _patch_performance_manager_stub
 
     target_dir = tmp_path / "smali/android/os"
     target_dir.mkdir(parents=True)
@@ -3528,7 +3504,7 @@ def test_patch_performance_manager_stub(tmp_path):
 
 
 def test_patch_a52sxq_cryptoeng_installs_service_and_hook(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _A52SXQ_CRYPTOENG_SMALI_DIR,
         _patch_a52sxq_cryptoeng,
     )
@@ -3589,7 +3565,7 @@ def test_patch_a52sxq_cryptoeng_installs_service_and_hook(tmp_path):
 
 
 def test_patch_a52sxq_display_panel_feature_stub(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_a52sxq_display_panel_feature_stub,
         _A52SXQ_PANEL_STUB_SMALI,
     )
@@ -3657,7 +3633,7 @@ def test_patch_a52sxq_display_panel_feature_stub(tmp_path):
 
 
 def test_patch_a52sxq_display_panel_stub_pwm_hook(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_a52sxq_display_panel_feature_stub,
     )
 
@@ -3704,7 +3680,7 @@ def test_patch_a52sxq_display_panel_stub_pwm_hook(tmp_path):
 
 
 def test_install_a52sxq_vintf_manifest(tmp_path):
-    from tools.porting.vendors.oplus import _install_a52sxq_vintf_manifest
+    from port.oplus import _install_a52sxq_vintf_manifest
 
     system_ext = tmp_path / "system_ext"
     system_ext.mkdir()
@@ -3733,7 +3709,7 @@ def test_install_a52sxq_vintf_manifest(tmp_path):
 
 
 def test_a52sxq_smart_charge_limit_smali():
-    from tools.porting.vendors.oplus import _battery_helpers_smali
+    from port.oplus import _battery_helpers_smali
 
     fields = {
         "mBatteryNotifyCode": "I",
@@ -3775,7 +3751,7 @@ def test_a52sxq_smart_charge_limit_smali():
 
 
 def test_a52sxq_udfps_no_sf_dim_and_pointer_size():
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_SMALI
 
     helper = _A52SXQ_UDFPS_HELPER_SMALI
     # Verified live: a SurfaceFlinger dim layer on top of the kernel's own FOD
@@ -3788,7 +3764,7 @@ def test_a52sxq_udfps_no_sf_dim_and_pointer_size():
 
 
 def test_a52sxq_fod_scaling_udfps_optical(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_fod_services
+    from port.oplus import _patch_a52sxq_fod_services
 
     aidl = (
         tmp_path
@@ -3814,6 +3790,8 @@ def test_a52sxq_fod_scaling_udfps_optical(tmp_path):
 
 
 def test_a52sxq_face_enroll_redirect():
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
+        pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
     utils = (
         repo / "a52sxq_stock/face/sense_smali/com/android/server/biometrics"
@@ -3849,7 +3827,7 @@ def test_a52sxq_face_enroll_redirect():
 
 
 def test_a52sxq_oha_support_disabled():
-    from tools.porting.vendors.oplus import _DISABLE_FEATURES_BY_FILE
+    from port.oplus import _DISABLE_FEATURES_BY_FILE
 
     assert (
         "oplus.software.display.oha_support"
@@ -3860,7 +3838,7 @@ def test_a52sxq_oha_support_disabled():
 
 
 def test_megvii_affinity_is_atomic_and_worker_only():
-    from tools.porting.vendors.oplus import _patch_megvii_worker_affinity
+    from port.oplus import _patch_megvii_worker_affinity
     data = bytearray(0x29BB8)
     data[0x156CC:0x156D4] = bytes.fromhex('e003142ac70d0094')
     data[0x21114:0x2111C] = bytes.fromhex('0001403935dfff97')
@@ -3876,7 +3854,7 @@ def test_megvii_affinity_is_atomic_and_worker_only():
 
 def test_a52sxq_boot_setup_sh_syntax():
     repo = Path(__file__).resolve().parents[1]
-    script = repo / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+    script = repo / "device/a52sxq/bin/a52sxq-boot-setup.sh"
     result = subprocess.run(["sh", "-n", str(script)], capture_output=True)
     assert result.returncode == 0, result.stderr.decode()
     text = script.read_text()
@@ -3903,9 +3881,11 @@ def test_a52sxq_boot_setup_sh_syntax():
 
 
 def test_a52sxq_preinstalled_google_apps(tmp_path):
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
+        pytest.skip("a52sxq_stock not present")
     import inspect
 
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     repo = Path(__file__).resolve().parents[1]
     for name in ("Gboard", "Chrome"):
@@ -3921,7 +3901,7 @@ def test_a52sxq_preinstalled_google_apps(tmp_path):
 
 def test_a52sxq_wifi_fix_sh_syntax():
     repo = Path(__file__).resolve().parents[1]
-    script = repo / "patches/37/oxygenos/system/bin/a52sxq-wifi-fix.sh"
+    script = repo / "device/a52sxq/bin/a52sxq-wifi-fix.sh"
     assert script.is_file()
     result = subprocess.run(["sh", "-n", str(script)], capture_output=True)
     assert result.returncode == 0, result.stderr.decode()
@@ -3940,7 +3920,7 @@ def test_a52sxq_wifi_fix_sh_syntax():
 def test_a52sxq_init_rc_charge_cap_perms():
     repo = Path(__file__).resolve().parents[1]
     rc = (
-        repo / "patches/37/oxygenos/system/etc/init/init.a52sxq.rc"
+        repo / "device/a52sxq/init/init.a52sxq.rc"
     ).read_text()
     assert (
         "chown system system /sys/class/power_supply/battery/batt_full_capacity"
@@ -3954,7 +3934,7 @@ def test_a52sxq_init_rc_charge_cap_perms():
 
 def test_a52sxq_tier12_props():
     repo = Path(__file__).resolve().parents[1]
-    props = (repo / "patches/37/oxygenos/system.prop").read_text()
+    props = (repo / "device/a52sxq/system.prop").read_text()
     for entry in (
         "ro.hwui.texture_cache_size=96",
         "ro.hwui.layer_cache_size=64",
@@ -3967,7 +3947,7 @@ def test_a52sxq_tier12_props():
 
 
 def test_patch_a52sxq_global_gms(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_global_gms
+    from port.oplus import _patch_a52sxq_global_gms
 
     my_product = tmp_path / "my_product"
     perms = my_product / "etc" / "permissions"
@@ -4007,7 +3987,7 @@ def test_patch_a52sxq_global_gms(tmp_path):
 
 
 def test_patch_a52sxq_aod_dt2w(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_a52sxq_aod_dt2w,
         _A52SXQ_AOD_DT2W_SMALI,
     )
@@ -4121,7 +4101,7 @@ def test_patch_a52sxq_aod_dt2w(tmp_path):
 
 
 def test_a52sxq_usb_init_ffs_mtp(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_usb_init
+    from port.oplus import _patch_a52sxq_usb_init
 
     # Exercise system-as-root layout (<part>/system/etc/init/hw) as used by a52sxq_port.
     hw = tmp_path / "system" / "system" / "etc" / "init" / "hw"
@@ -4219,7 +4199,9 @@ def test_a52sxq_usb_init_ffs_mtp(tmp_path):
 
 
 def test_a52sxq_selinux_enforcing_mac_permissions_and_cil(tmp_path):
-    from tools.porting.vendors.oplus import (
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
+        pytest.skip("a52sxq_stock not present")
+    from port.oplus import (
         _extract_apk_v2_cert_hex,
         _patch_a52sxq_selinux_enforcing,
     )
@@ -4361,7 +4343,7 @@ def test_a52sxq_selinux_enforcing_mac_permissions_and_cil(tmp_path):
             "(allow device_as_webcam vendor_hal_perf2_service (service_manager (find)))"
             in cil
         )
-        # boot-AVC-derived allow set (patches/37/oxygenos/a52sxq_boot_avcs.cil)
+        # boot-AVC-derived allow set (device/a52sxq/sepolicy/a52sxq_boot_avcs.cil)
         assert "; a52sxq enforcing sepolicy: allow rules" in cil
         assert (
             "(allow vendor_sensors device (chr_file (open read write ioctl getattr map)))"
@@ -4407,7 +4389,7 @@ def test_a52sxq_selinux_enforcing_mac_permissions_and_cil(tmp_path):
 def test_a52sxq_selinux_context_cleanup_is_collision_only():
     import inspect
 
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     src = inspect.getsource(port.apply_a52sxq_patches)
     # only the colliding vendor.camera keys are dropped from the platform
@@ -4423,10 +4405,10 @@ def test_a52sxq_selinux_context_cleanup_is_collision_only():
 
 
 def test_a52sxq_fixed_120hz_and_duration_props(tmp_path):
-    from tools.a52sxq_port import _append_props_dedup
+    from port.cli import _append_props_dedup
 
     repo = Path(__file__).resolve().parents[1]
-    props = (repo / "patches/37/oxygenos/system.prop").read_text()
+    props = (repo / "device/a52sxq/system.prop").read_text()
 
     for entry in (
         "ro.surface_flinger.enable_frame_rate_override=false",
@@ -4464,14 +4446,14 @@ def test_a52sxq_fixed_120hz_and_duration_props(tmp_path):
 def test_a52sxq_init_rc_uses_a52sxq_init_seclabel():
     repo = Path(__file__).resolve().parents[1]
     rc = (
-        repo / "patches/37/oxygenos/system/etc/init/init.a52sxq.rc"
+        repo / "device/a52sxq/init/init.a52sxq.rc"
     ).read_text()
     assert "seclabel u:r:su:s0" not in rc
     assert rc.count("seclabel u:r:a52sxq_init:s0") == 2
 
 
 def test_a52sxq_usb_plugged_type_patch(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_usb_plugged_type
+    from port.oplus import _patch_a52sxq_usb_plugged_type
 
     bs_dir = tmp_path / "smali" / "com" / "android" / "server"
     bs_dir.mkdir(parents=True)
@@ -4591,7 +4573,9 @@ def test_a52sxq_usb_plugged_type_patch(tmp_path):
 
 
 def test_a52sxq_face_clear_and_remove_patch(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_face_sense
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
+        pytest.skip("a52sxq_stock not present")
+    from port.oplus import _patch_a52sxq_face_sense
 
     smali4 = tmp_path / "smali_classes4"
     smali4.mkdir(parents=True)
@@ -4698,12 +4682,12 @@ def test_usb_adb_default_composition_on_boot():
     """
     repo = Path(__file__).resolve().parents[1]
 
-    system_prop = (repo / "patches" / "37" / "oxygenos" / "system.prop").read_text()
+    system_prop = (repo / "device" / "a52sxq" / "system.prop").read_text()
     assert "persist.sys.usb.config=adb" in system_prop
     assert "persist.vendor.usb.config=" not in system_prop
 
     boot_setup = (
-        repo / "patches" / "37" / "oxygenos" / "system" / "bin"
+        repo / "device" / "a52sxq" / "bin"
         / "a52sxq-boot-setup.sh"
     ).read_text()
     assert 'cur_usb="$(getprop sys.usb.state' in boot_setup
@@ -4711,18 +4695,30 @@ def test_usb_adb_default_composition_on_boot():
     assert "setprop persist.sys.usb.config mtp,adb" not in boot_setup
 
     init_rc = (
-        repo / "patches" / "37" / "oxygenos" / "system" / "etc" / "init"
-        / "init.a52sxq.rc"
+        repo / "device" / "a52sxq" / "init" / "init.a52sxq.rc"
     ).read_text()
     boot_action = init_rc.split("on property:sys.boot_completed=1", 1)[1]
     assert "setprop sys.usb.config mtp,adb" not in boot_action
 
-    port = (repo / "tools" / "a52sxq_port.py").read_text()
+    port = (repo / "port" / "cli.py").read_text()
     assert "persist.sys.usb.config=adb" in port
 
 
+def _load_gen_allows():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gen_allows",
+        Path(__file__).resolve().parents[1]
+        / "device" / "a52sxq" / "sepolicy" / "gen_allows.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 def test_gen_allows_keeps_app_sandbox_out():
-    from tools.gen_allows import parse_capture, render
+    gen_allows = _load_gen_allows()
+    parse_capture, render = gen_allows.parse_capture, gen_allows.render
 
     capture = "\n".join(
         (
@@ -4781,7 +4777,7 @@ def test_selinux_rules_are_refreshed_not_skipped_on_rebuild(tmp_path):
     a cached system_ext kept whatever CIL it was built with and rule changes
     never reached the image. A second run must replace the block, not skip it.
     """
-    from tools.porting.vendors.oplus import _patch_a52sxq_selinux_enforcing
+    from port.oplus import _patch_a52sxq_selinux_enforcing
 
     system = tmp_path / "system"
     system_ext = tmp_path / "system_ext"
@@ -4793,7 +4789,7 @@ def test_selinux_rules_are_refreshed_not_skipped_on_rebuild(tmp_path):
 
     class _Ctx:
         partition_dirs = {"system": str(system), "system_ext": str(system_ext)}
-        patches_dir = str(Path(__file__).resolve().parents[1] / "patches")
+        patches_dir = str(Path(__file__).resolve().parents[1] / "device" / "a52sxq")
         system_root = staticmethod(lambda: str(system))
         log = staticmethod(lambda *_a, **_k: None)
 
@@ -4835,7 +4831,7 @@ def test_boot_setup_leaves_stock_cpu_gpu_governors_alone():
     """
     repo = Path(__file__).resolve().parents[1]
     boot_setup = (
-        repo / "patches" / "37" / "oxygenos" / "system" / "bin"
+        repo / "device" / "a52sxq" / "bin"
         / "a52sxq-boot-setup.sh"
     ).read_text()
     code = "\n".join(
@@ -4859,7 +4855,7 @@ def test_boot_setup_leaves_stock_cpu_gpu_governors_alone():
 
 
 def test_patch_a52sxq_libui_fod_usage(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_libui_fod_usage
+    from port.oplus import _patch_a52sxq_libui_fod_usage
 
     sys_dir = tmp_path / "system"
     lib_dir = sys_dir / "system" / "lib64"
@@ -4892,10 +4888,11 @@ def test_patch_a52sxq_libui_fod_usage(tmp_path):
 
 
 def test_a52sxq_enforcing_cil_efs_tsp_and_gen_allows():
-    from tools.gen_allows import parse_capture, render
+    gen_allows = _load_gen_allows()
+    parse_capture, render = gen_allows.parse_capture, gen_allows.render
 
     repo = Path(__file__).resolve().parents[1]
-    cil = (repo / "patches/37/oxygenos/a52sxq_boot_avcs.cil").read_text()
+    cil = (repo / "device/a52sxq/sepolicy/a52sxq_boot_avcs.cil").read_text()
     for required in (
         "(allow mediaserver ion_device (chr_file (ioctl read write getattr lock map open watch watch_reads)))",
         "(allow surfaceflinger ion_device (chr_file (ioctl read write getattr lock map open watch watch_reads)))",
@@ -4916,12 +4913,12 @@ def test_a52sxq_enforcing_cil_efs_tsp_and_gen_allows():
         assert required in cil
 
     init_rc = (
-        repo / "patches/37/oxygenos/system/etc/init/init.a52sxq.rc"
+        repo / "device/a52sxq/init/init.a52sxq.rc"
     ).read_text()
     assert "mount ext4 /dev/block/by-name/sec_efs /efs ro nosuid nodev noatime noload" in init_rc
 
     boot_setup = (
-        repo / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+        repo / "device/a52sxq/bin/a52sxq-boot-setup.sh"
     ).read_text()
     assert 'echo "fod_enable,1,1,0" > /sys/class/sec/tsp/cmd' in boot_setup
     assert 'echo "set_fod_rect,421,2018,659,2256" > /sys/class/sec/tsp/cmd' in boot_setup
@@ -4941,12 +4938,7 @@ def test_a52sxq_display_hdr_config_fixed():
     repo = Path(__file__).resolve().parents[1]
     xml_path = (
         repo
-        / "patches"
-        / "37"
-        / "oxygenos"
-        / "system"
-        / "etc"
-        / "a52sxq"
+        / "device" / "a52sxq" / "etc"
         / "display_id_4630947232161729154.xml"
     )
     assert xml_path.is_file()
@@ -4955,7 +4947,7 @@ def test_a52sxq_display_hdr_config_fixed():
     assert root.find(".//sdrHdrRatioMap") is None
     assert root.find(".//hdrBrightnessConfig") is None
     init_rc = (
-        repo / "patches/37/oxygenos/system/etc/init/init.a52sxq.rc"
+        repo / "device/a52sxq/init/init.a52sxq.rc"
     ).read_text()
     assert (
         "mount none /system/etc/a52sxq/display_id_4630947232161729154.xml "
@@ -4965,7 +4957,7 @@ def test_a52sxq_display_hdr_config_fixed():
 
 
 def test_patch_oplus_refresh_rate_stub(tmp_path):
-    from tools.porting.vendors.oplus import _patch_oplus_refresh_rate_stub
+    from port.oplus import _patch_oplus_refresh_rate_stub
 
     vrr_dir = tmp_path / "smali_classes6" / "com" / "oplus" / "vrr"
     vrr_dir.mkdir(parents=True)
@@ -5000,7 +4992,7 @@ def test_patch_oplus_refresh_rate_stub(tmp_path):
 
 def test_patch_a52sxq_noisy_services_and_logs(tmp_path):
     import struct
-    from tools.porting.vendors.oplus import _patch_a52sxq_noisy_services_and_logs
+    from port.oplus import _patch_a52sxq_noisy_services_and_logs
 
     sys_dir = tmp_path / "system" / "system"
     ext_dir = tmp_path / "system_ext"
@@ -5089,12 +5081,12 @@ def test_patch_a52sxq_noisy_services_and_logs(tmp_path):
 def test_a52sxq_powerhint_config_valid_and_mounted():
     import json
 
-    from tools.image.contexts import EXTRA_FILE_CONTEXTS
+    from port.image.contexts import EXTRA_FILE_CONTEXTS
 
     repo = Path(__file__).resolve().parents[1]
     cfg = json.loads(
         (
-            repo / "patches/37/oxygenos/system/etc/a52sxq/powerhint_a52sxq.json"
+            repo / "device/a52sxq/etc/powerhint_a52sxq.json"
         ).read_text()
     )
     nodes = {node["Name"]: node for node in cfg["Nodes"]}
@@ -5140,7 +5132,7 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
         assert required <= set(adpf), required - set(adpf)
 
     init_rc = (
-        repo / "patches/37/oxygenos/system/etc/init/init.a52sxq.rc"
+        repo / "device/a52sxq/init/init.a52sxq.rc"
     ).read_text()
     assert (
         "mount none /system/etc/a52sxq/powerhint_a52sxq.json "
@@ -5166,14 +5158,14 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
         assert expected in init_rc
 
     boot_setup = (
-        repo / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+        repo / "device/a52sxq/bin/a52sxq-boot-setup.sh"
     ).read_text()
     assert "vendor.qti.hardware.display.composer-service" in boot_setup
     assert "/dev/cpuset/sf/tasks" in boot_setup
     assert "/dev/cpuset/foreground/cpus" in boot_setup
     assert "echo zstd > /sys/block/zram0/comp_algorithm" in boot_setup
 
-    cil = (repo / "patches/37/oxygenos/a52sxq_boot_avcs.cil").read_text()
+    cil = (repo / "device/a52sxq/sepolicy/a52sxq_boot_avcs.cil").read_text()
     for rule in (
         "(allow hal_power_default hal_power_default (capability (sys_nice)))",
         "(allow hal_power_default hal_graphics_composer_default (unix_stream_socket (connectto)))",
@@ -5189,7 +5181,7 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
 
 
 def test_a52sxq_osense_memory_thresholds(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _patch_a52sxq_osense_memory_thresholds,
         _scale_osense_mem,
     )
@@ -5248,7 +5240,7 @@ def test_a52sxq_udfps_helper_injected_handlers_are_typed():
     # ("Multiple overlapping catch all handlers"), failing the whole build.
     import re
 
-    from tools.porting.vendors.oplus import _A52SXQ_UDFPS_HELPER_SMALI
+    from port.oplus import _A52SXQ_UDFPS_HELPER_SMALI
 
     assert not re.search(
         r"\.catchall \{:try_start_a52_", _A52SXQ_UDFPS_HELPER_SMALI
@@ -5278,13 +5270,13 @@ def test_a52sxq_libdrm_fod_hook_wiring():
     import hashlib
 
     repo = Path(__file__).resolve().parents[1]
-    oos = repo / "patches" / "37" / "oxygenos"
-    hook = oos / "system" / "etc" / "a52sxq" / "libdrm_fod.so"
-    script = (oos / "system" / "bin" / "a52sxq-fod-setup.sh").read_text()
-    rc = (oos / "system" / "etc" / "init" / "init.a52sxq.rc").read_text()
-    contexts = (repo / "tools" / "image" / "contexts.py").read_text()
-    cil = (oos / "a52sxq_boot_avcs.cil").read_text()
-    port = (repo / "tools" / "a52sxq_port.py").read_text()
+    oos = repo / "device" / "a52sxq"
+    hook = oos / "etc" / "libdrm_fod.so"
+    script = (oos / "bin" / "a52sxq-fod-setup.sh").read_text()
+    rc = (oos / "init" / "init.a52sxq.rc").read_text()
+    contexts = (repo / "port" / "image" / "contexts.py").read_text()
+    cil = (oos / "sepolicy" / "a52sxq_boot_avcs.cil").read_text()
+    port = (repo / "port" / "cli.py").read_text()
 
     # prebuilt matches the documented build
     assert (
@@ -5315,7 +5307,7 @@ def test_a52sxq_libdrm_fod_hook_wiring():
 def test_a52sxq_release_check_rejects_debug_settings(tmp_path):
     import pytest
 
-    from tools.a52sxq_port import _check_release_props
+    from port.cli import _check_release_props
 
     system = tmp_path / "system"
     product = tmp_path / "product"
@@ -5345,7 +5337,7 @@ def test_a52sxq_release_flag_conflicts_and_boot_script_regex():
 
     import pytest
 
-    from tools.a52sxq_port import main
+    from port.cli import main
 
     with pytest.raises(SystemExit):
         main(["fw.zip", "--release", "--adb-pubkey", "k.pub"])
@@ -5354,7 +5346,7 @@ def test_a52sxq_release_flag_conflicts_and_boot_script_regex():
 
     repo = Path(__file__).resolve().parents[1]
     script = (
-        repo / "patches" / "37" / "oxygenos" / "system" / "bin" / "a52sxq-boot-setup.sh"
+        repo / "device" / "a52sxq" / "bin" / "a52sxq-boot-setup.sh"
     ).read_text()
     new, n = re.subn(
         r"(?m)setprop sys\.usb\.config adb$", "setprop sys.usb.config mtp", script
@@ -5364,7 +5356,7 @@ def test_a52sxq_release_flag_conflicts_and_boot_script_regex():
 
 
 def test_a52sxq_touch_node_fallback_patch(tmp_path):
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _A52SXQ_TOUCH_NODE_HELPER_SMALI,
         _patch_a52sxq_touch_node_fallback,
     )
@@ -5405,13 +5397,13 @@ def test_a52sxq_touch_node_fallback_patch(tmp_path):
 
 def test_a52sxq_single_tap_aod_wiring():
     repo = Path(__file__).resolve().parents[1]
-    oos = repo / "patches" / "37" / "oxygenos"
-    kl = (oos / "system" / "etc" / "a52sxq" / "sec_touchscreen.kl").read_text()
-    rc = (oos / "system" / "etc" / "init" / "init.a52sxq.rc").read_text()
-    contexts = (repo / "tools" / "image" / "contexts.py").read_text()
-    cil = (oos / "a52sxq_boot_avcs.cil").read_text()
-    port = (repo / "tools" / "a52sxq_port.py").read_text()
-    oplus = (repo / "tools" / "porting" / "vendors" / "oplus.py").read_text()
+    oos = repo / "device" / "a52sxq"
+    kl = (oos / "etc" / "sec_touchscreen.kl").read_text()
+    rc = (oos / "init" / "init.a52sxq.rc").read_text()
+    contexts = (repo / "port" / "image" / "contexts.py").read_text()
+    cil = (oos / "sepolicy" / "a52sxq_boot_avcs.cil").read_text()
+    port = (repo / "port" / "cli.py").read_text()
+    oplus = (repo / "port" / "oplus.py").read_text()
 
     assert "key 143 WAKEUP" in kl and "key 62    F4" in kl
     post_fs = rc[rc.index("on post-fs-data") : rc.index("service ")]
@@ -5439,7 +5431,7 @@ def test_a52sxq_single_tap_aod_wiring():
 
 
 def test_a52sxq_hdr_props_go_to_product(tmp_path):
-    from tools.a52sxq_port import A52SXQ_HDR_PROPS, _append_props_dedup
+    from port.cli import A52SXQ_HDR_PROPS, _append_props_dedup
 
     assert "ro.surface_flinger.has_HDR_display=false" in A52SXQ_HDR_PROPS
     assert "persist.sys.feature.uhdr.support=false" in A52SXQ_HDR_PROPS
@@ -5450,14 +5442,14 @@ def test_a52sxq_hdr_props_go_to_product(tmp_path):
     assert "persist.sys.feature.uhdr.support=false" in text
     assert "uhdr.support=true" not in text
     assert "ro.surface_flinger.has_HDR_display=false" in text
-    port = (Path(__file__).resolve().parents[1] / "tools" / "a52sxq_port.py").read_text()
+    port = (Path(__file__).resolve().parents[1] / "port" / "cli.py").read_text()
     # product loads after vendor (which sets has_HDR_display=true)
     assert 'product_prop = os.path.join(stage_product, "etc", "build.prop")' in port
 
 
 def test_surfaceflinger_generic_metadata_writer_patched():
     oplus = (
-        Path(__file__).resolve().parents[1] / "tools" / "porting" / "vendors" / "oplus.py"
+        Path(__file__).resolve().parents[1] / "port" / "oplus.py"
     ).read_text()
     orig = "3F2303D5FD7BBCA9F70B00F9F65702A9F44F03A9FD030091F30300AAE00301AA"
     patched = "C0035FD6" + orig[8:]
@@ -5465,7 +5457,7 @@ def test_surfaceflinger_generic_metadata_writer_patched():
 
 
 def test_patch_version_label_hooks_system_properties_get(tmp_path):
-    from tools.porting.vendors import oplus
+    from port import oplus
 
     os_dir = tmp_path / "smali_classes3" / "android" / "os"
     os_dir.mkdir(parents=True)
@@ -5501,7 +5493,7 @@ def test_patch_version_label_hooks_system_properties_get(tmp_path):
     with pytest.raises(ValueError):
         oplus._version_label_smali('bad"label')
 
-    port = Path(__file__).resolve().parents[1] / "tools/a52sxq_port.py"
+    port = Path(__file__).resolve().parents[1] / "port/cli.py"
     port_text = port.read_text()
     assert 'A52SXQ_VERSION_LABEL = " | quxng"' in port_text
     assert "version_label=A52SXQ_VERSION_LABEL" in port_text
@@ -5510,7 +5502,7 @@ def test_patch_version_label_hooks_system_properties_get(tmp_path):
 def test_a52sxq_boot_setup_neuters_ota_but_keeps_version_card():
     root = Path(__file__).resolve().parents[1]
     script = (
-        root / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+        root / "device/a52sxq/bin/a52sxq-boot-setup.sh"
     ).read_text()
     # Settings hides the ColorOS version card unless com.oplus.ota is
     # installed and enabled, so the package must stay; only its components go.
@@ -5524,14 +5516,14 @@ def test_a52sxq_boot_setup_neuters_ota_but_keeps_version_card():
             raise AssertionError(line)
     debloat = script[script.index("for pkg in com.coloros.assistantscreen"):]
     assert "com.oplus.ota " not in debloat[: debloat.index("done")]
-    port = (root / "tools/a52sxq_port.py").read_text()
+    port = (root / "port/cli.py").read_text()
     assert "system_ext/app/OTA" not in port
 
 
 def test_a52sxq_boot_setup_keeps_live_alerts_engine():
     script = (
         Path(__file__).resolve().parents[1]
-        / "patches/37/oxygenos/system/bin/a52sxq-boot-setup.sh"
+        / "device/a52sxq/bin/a52sxq-boot-setup.sh"
     ).read_text()
     # UMS serves Live Alerts and the lock screen widget list: never disable it,
     # and re-enable it for phones upgraded from builds that did.
@@ -5546,7 +5538,7 @@ def test_a52sxq_boot_setup_keeps_live_alerts_engine():
 
 
 def test_patch_megvii_thread_priority_only_touches_setprio_calls():
-    from tools.porting.vendors.oplus import (
+    from port.oplus import (
         _MEGVII_SETPRIO_PROLOGUE,
         _patch_megvii_thread_priority,
     )
@@ -5582,7 +5574,7 @@ def test_patch_megvii_thread_priority_only_touches_setprio_calls():
 
 
 def test_patch_a52sxq_face_camera_state_skips_face_unlock(tmp_path):
-    from tools.porting.vendors.oplus import _patch_a52sxq_face_camera_state
+    from port.oplus import _patch_a52sxq_face_camera_state
 
     cam = tmp_path / "com" / "android" / "server" / "camera"
     cam.mkdir(parents=True)
@@ -5610,7 +5602,7 @@ def test_a52sxq_build_twrp_zip_bundle(tmp_path):
     import re as _re
     import zipfile as zf
 
-    from tools.a52sxq_port import build_twrp_zip
+    from port.cli import build_twrp_zip
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -5669,7 +5661,7 @@ def test_a52sxq_build_twrp_zip_bundle(tmp_path):
 
 
 def test_a52sxq_build_twrp_zip_bundle_reserve_guard(tmp_path, monkeypatch):
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -5690,7 +5682,7 @@ def test_a52sxq_build_twrp_zip_bundle_reserve_guard(tmp_path, monkeypatch):
 
 
 def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
-    from tools.a52sxq_port import render_update_binary
+    from port.cli import render_update_binary
 
     binary = render_update_binary(
         8192, 4096, bundle={"vbmeta": 65536, "boot": 100663296}
@@ -5713,7 +5705,7 @@ def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
 def test_a52sxq_repack_twrp_zip_reuses_images(tmp_path):
     import zipfile as zf
 
-    from tools.a52sxq_port import build_twrp_zip, repack_twrp_zip
+    from port.cli import build_twrp_zip, repack_twrp_zip
 
     system_img = tmp_path / "system.img"
     product_img = tmp_path / "product.img"
@@ -5758,7 +5750,7 @@ def test_a52sxq_repack_twrp_zip_reuses_images(tmp_path):
 
 
 def test_a52sxq_main_repack_honours_output_path(tmp_path, monkeypatch):
-    import tools.a52sxq_port as port
+    import port.cli as port
 
     seen = {}
     monkeypatch.setattr(
@@ -5769,8 +5761,7 @@ def test_a52sxq_main_repack_honours_output_path(tmp_path, monkeypatch):
 
 
 def _dolby_c2_fake_repo(tmp_path):
-    tools = tmp_path / "tools"
-    c2svc = tools / "a52sxq_dolby" / "c2service"
+    c2svc = tmp_path / "modules" / "dolby" / "c2service"
     c2svc.mkdir(parents=True)
     (c2svc / "a52sxq-dolby-c2-service").write_bytes(b"svc")
     (c2svc / "libSecC2ComponentStore.so").write_bytes(b"stub")
@@ -5800,17 +5791,17 @@ def _dolby_c2_fake_repo(tmp_path):
         '<MediaCodec name="c2.dolby.ac4.decoder" type="audio/ac4" />\n'
         '</Decoders></Included>\n'
     )
-    return tools
+    return tmp_path
 
 
 def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
     import xml.etree.ElementTree as ET
 
-    from tools.porting.vendors import oplus
+    from port import oplus
 
-    tools = _dolby_c2_fake_repo(tmp_path)
+    _dolby_c2_fake_repo(tmp_path)
     monkeypatch.setattr(
-        oplus, "__file__", str(tools / "porting" / "vendors" / "oplus.py")
+        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
     )
 
     system_image = tmp_path / "system_image"
@@ -5872,11 +5863,11 @@ def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
 
 
 def test_install_a52sxq_dolby_c2_missing_source(tmp_path, monkeypatch):
-    from tools.porting.vendors import oplus
+    from port import oplus
 
-    tools = _dolby_c2_fake_repo(tmp_path)
+    _dolby_c2_fake_repo(tmp_path)
     monkeypatch.setattr(
-        oplus, "__file__", str(tools / "porting" / "vendors" / "oplus.py")
+        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
     )
     (tmp_path / "a52sxq_stock" / "dolby_c2" / "apex17"
      / "libcodec2_hidl@1.2.so").unlink()
@@ -5906,7 +5897,7 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
     import struct as _struct
     import zipfile as zf
 
-    from tools.a52sxq_port import build_twrp_zip
+    from port.cli import build_twrp_zip
 
     # a few-MiB fake build: system.img stored, product + bundle deflated
     system_img = tmp_path / "system.img"
@@ -5968,7 +5959,7 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
 
 
 def test_a52sxq_mkfs_workers_flag():
-    from tools.a52sxq_port import _mkfs_erofs_workers_flag
+    from port.cli import _mkfs_erofs_workers_flag
 
     flag = _mkfs_erofs_workers_flag(
         " --workers=#           set the number of worker threads to #\n"

@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-BIN_ROOT = os.path.join(REPO_ROOT, "tools", "bin")
+BIN_ROOT = os.path.join(REPO_ROOT, "prebuilts", "bin")
 
 # Android builds of e2fsprogs install mke2fs as mke2fs.android; prefer it
 # over a plain host mke2fs, which lacks the Android extensions.

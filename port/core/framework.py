@@ -3,12 +3,13 @@ import os
 import tempfile
 from collections.abc import Callable, Iterable
 
-import fsops
+from port.core import fsops
 
 from .context import PatchContext
 
 APKTOOL_JAR = os.path.join(
-    os.path.dirname(os.path.dirname(__file__)), "apktool", "apktool.jar"
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "prebuilts", "apktool", "apktool.jar",
 )
 
 

@@ -6,8 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<USAGE
-Usage: ./port_a52sxq_twrp.sh <firmware.zip|dir> [output_twrp.zip] [options]
-       ./port_a52sxq_twrp.sh --repack <old_port.zip> <output_twrp.zip> [--bundle <dir>|--no-bundle]
+Usage: ./port.sh <firmware.zip|dir> [output_twrp.zip] [options]
+       ./port.sh --repack <old_port.zip> <output_twrp.zip> [--bundle <dir>|--no-bundle]
 
 Options:
   --fs erofs|ext4     system.img filesystem (default: erofs)
@@ -78,7 +78,7 @@ if [ -n "$REPACK" ]; then
         PYTHON="$(command -v python3)"
     fi
     cd "$SCRIPT_DIR"
-    exec "$PYTHON" tools/a52sxq_port.py --repack-from "$REPACK" "${POSITIONAL[0]}" \
+    exec "$PYTHON" -m port.cli --repack-from "$REPACK" "${POSITIONAL[0]}" \
         --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"
 fi
 
@@ -115,7 +115,7 @@ if [ -z "$PYTHON" ]; then
     exit 1
 fi
 
-if [ "$FS" = "erofs" ] && ! command -v mkfs.erofs >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/mkfs.erofs ] && [ ! -x "$SCRIPT_DIR/tools/bin/Darwin/x86_64/mkfs.erofs" ]; then
+if [ "$FS" = "erofs" ] && ! command -v mkfs.erofs >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/mkfs.erofs ] && [ ! -x "$SCRIPT_DIR/prebuilts/bin/Darwin/x86_64/mkfs.erofs" ]; then
     echo "Error: mkfs.erofs not found (brew install erofs-utils), or use --fs ext4" >&2
     exit 1
 fi
@@ -126,5 +126,5 @@ if ! command -v java >/dev/null 2>&1; then
 fi
 
 cd "$SCRIPT_DIR"
-exec "$PYTHON" tools/a52sxq_port.py "$FIRMWARE" "$OUTPUT" \
+exec "$PYTHON" -m port.cli "$FIRMWARE" "$OUTPUT" \
     --fs "$FS" --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"

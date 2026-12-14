@@ -1,39 +1,25 @@
-MysticGSI
-Copyright 2024-2026 The MysticGSI Authors (see AUTHORS)
+coloros17-a52sxq
+ColorOS 17.0.1 port for Samsung Galaxy A52s 5G (SM-A528B / a52sxq).
+
+This repository incorporates the firmware extractor, filesystem/image
+tools, and base porting engine from MysticGSI (Apache License 2.0):
+Copyright 2024-2026 The MysticGSI Authors
+https://github.com/MysticGSI/mysticgsi
 
 This product includes software developed by The Android Open Source Project
-(tools/extractor/formats/update_metadata.proto, derived from
-system/update_engine; tools/image/mke2fs.conf).
+(port/extractor/formats/update_metadata.proto, derived from
+system/update_engine; port/image/mke2fs.conf).
 
-Files under patches/ that were taken from vendor firmware (APKs, shared
-libraries, APEXes and other binaries) remain the property of their
-respective owners and are not covered by the Apache License.
+prebuilts/apktool/apktool.jar is Apktool (Apache License 2.0):
+https://github.com/iBotPeaches/Apktool
 
-Most of patches/all/ comes from the TrebleDroid project by Pierre-Hugues
-Husson (phh) and contributors: rw-system.sh and the phh init scripts,
-system/phh/, the device overlays under product/overlay/ and
-device_overlay/, and the TrebleApp permissions. Upstream:
-https://github.com/TrebleDroid/device_phh_treble
-https://github.com/TrebleDroid/vendor_hardware_overlay
-https://github.com/TrebleDroid/treble_app
-These are published without a license. They remain the property of their
-authors, are included with credit, and are not covered by the Apache
-License.
+prebuilts/bin/*/mkfs.erofs are the v1.8.10-251217 release binaries of
+https://github.com/sekaiacg/erofs-utils, a downstream fork of erofs-utils
+(GPL-2.0-or-later) built with Android's fs_config and file_contexts support,
+as in e2fsdroid. The fork's repository hosts their source.
 
-tools/bin/*/mkfs.erofs and tools/bin/Windows/AMD64/mkfs.erofs.exe are the
-v1.8.10-251217 release binaries of https://github.com/sekaiacg/erofs-utils,
-a downstream fork of erofs-utils (GPL-2.0-or-later) built with Android's
-fs_config and file_contexts support, as in e2fsdroid. The fork's repository
-hosts their source.
-
-The exception is tools/bin/Darwin/local/mkfs.erofs, which is built locally
-from upstream erofs-utils 1.8.10 (GPL-2.0-or-later,
+The exception is the local untracked prebuilts/bin/Darwin/local/mkfs.erofs,
+which is built locally from upstream erofs-utils 1.8.10 (GPL-2.0-or-later,
 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git)
 with --enable-multithreading plus the upstream macOS pthread mutex fix,
 linked against AOSP libcutils fs_config/canned_fs_config and libselinux.
-
-The optional tools/puffpatch helper links puffdiff 0.1.0 (BSD-3-Clause),
-by ril3y, derived from AOSP/ChromiumOS external/puffin:
-https://github.com/ril3y/puffdiff-rs
-https://android.googlesource.com/platform/external/puffin/
-Its dependencies and checksums are pinned in tools/puffpatch/Cargo.lock.

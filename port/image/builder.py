@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-import fsops
+from port.core import fsops
 
 from ..config import BLOCK_SIZE
 from ..host import configure_environment, find_tool

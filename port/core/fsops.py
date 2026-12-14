@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 
-from tools.host import posix
+from port.host import posix
 
 CHUNK = 1024 * 1024
 BLOCK = 4096

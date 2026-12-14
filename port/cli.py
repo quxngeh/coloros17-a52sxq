@@ -22,7 +22,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-import fsops  # noqa: E402
+from port.core import fsops  # noqa: E402
 
 SUPER_SIZE = 10_643_046_400
 SUPER_GROUP = "samsung_dynamic_partitions"
@@ -131,7 +131,7 @@ DEBLOAT_PATHS = (
     "my_product/del-app/ConsumerIRApp",
 )
 
-PATCHES_OOS = os.path.join(REPO_ROOT, "patches", "37", "oxygenos")
+DEVICE_DIR = os.path.join(REPO_ROOT, "device", "a52sxq")
 STOCK_DIR = os.path.join(REPO_ROOT, "a52sxq_stock")
 
 # Never touch stock live wallpapers (user preference: no transcoding).
@@ -161,8 +161,8 @@ def extract_and_unpack(
     """Extracts A52SXQ_PARTITIONS from the firmware and unpacks them into
     <work_dir>/unpacked/<part>/. With reuse_cache, skips extraction when
     the unpacked tree already exists. Returns (partition_dirs, labels_dir)."""
-    import tools
-    from tools.extractor import extract_firmware
+    import port
+    from port.extractor import extract_firmware
 
     raw_imgs = os.path.join(work_dir, "raw_imgs")
     unpacked_root = os.path.join(work_dir, "unpacked")
@@ -206,12 +206,12 @@ def extract_and_unpack(
             if not os.path.isfile(image):
                 continue
             out = os.path.join(unpacked_root, name)
-            fs_type = tools.detect_filesystem(image)
+            fs_type = port.detect_filesystem(image)
             log(f"Unpacking {name} ({fs_type})")
-            rc = tools.unpack_filesystem(image, out, fs_type=fs_type, logger=log)
+            rc = port.unpack_filesystem(image, out, fs_type=fs_type, logger=log)
             if rc != 0:
                 raise RuntimeError(f"failed to unpack {name}")
-            labels = tools.read_labels(image, fs_type, logger=log)
+            labels = port.read_labels(image, fs_type, logger=log)
             if labels is not None:
                 with open(os.path.join(labels_root, name + ".json"), "w") as f:
                     json.dump(labels, f)
@@ -380,8 +380,8 @@ def apply_a52sxq_patches(
     a personal ADB key or a permissive build."""
     if release and (adb_pubkey or permissive):
         raise ValueError("--release cannot be combined with --adb-pubkey or --permissive")
-    from tools.porting.context import PatchContext
-    from tools.porting.vendors import oplus
+    from port.core.context import PatchContext
+    from port import oplus
 
     stage = os.path.join(work_dir, "stage")
     shutil.rmtree(stage, ignore_errors=True)
@@ -490,7 +490,7 @@ def apply_a52sxq_patches(
         partition_dirs=patch_partitions,
         image_files={name: "" for name in patch_partitions},
         log=log,
-        patches_dir=os.path.join(REPO_ROOT, "patches"),
+        patches_dir=DEVICE_DIR,
         rom_type="oxygenos",
     )
     try:
@@ -502,7 +502,7 @@ def apply_a52sxq_patches(
 
     # 3. Boot-critical generic pipeline fixes (same as tools/porting/pipeline.py,
     # without Phh/Treble/GSI bloat, laurel_sprout patches or avbtool signing).
-    from tools.porting import binary, pipeline
+    from port.core import binary, pipeline
 
     # Default builds boot SELinux Enforcing; --permissive keeps the historic
     # hexpatched init as a debugging escape hatch.
@@ -580,7 +580,7 @@ def apply_a52sxq_patches(
     oplus._apply_a52sxq_device_info(ctx)
 
     # 4. a52sxq-specific overlay/init files.
-    init_src = os.path.join(PATCHES_OOS, "system", "etc", "init", "init.a52sxq.rc")
+    init_src = os.path.join(DEVICE_DIR, "init", "init.a52sxq.rc")
     if os.path.isfile(init_src):
         target = os.path.join(system_dir, "etc", "init", "init.a52sxq.rc")
         fsops.copy_file(init_src, target)
@@ -591,7 +591,7 @@ def apply_a52sxq_patches(
                 target, r"u:r:a52sxq_init:s0", r"u:r:su:s0"
             )
         os.chmod(target, 0o644)
-    boot_src = os.path.join(PATCHES_OOS, "system", "bin", "a52sxq-boot-setup.sh")
+    boot_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-boot-setup.sh")
     if os.path.isfile(boot_src):
         target = os.path.join(system_dir, "bin", "a52sxq-boot-setup.sh")
         fsops.copy_file(boot_src, target)
@@ -601,12 +601,12 @@ def apply_a52sxq_patches(
                 target, r"(?m)setprop sys\.usb\.config adb$", "setprop sys.usb.config mtp"
             )
         os.chmod(target, 0o755)
-    fod_src = os.path.join(PATCHES_OOS, "system", "bin", "a52sxq-fod-setup.sh")
+    fod_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-fod-setup.sh")
     if os.path.isfile(fod_src):
         target = os.path.join(system_dir, "bin", "a52sxq-fod-setup.sh")
         fsops.copy_file(fod_src, target)
         os.chmod(target, 0o755)
-    wifi_src = os.path.join(PATCHES_OOS, "system", "bin", "a52sxq-wifi-fix.sh")
+    wifi_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-wifi-fix.sh")
     if os.path.isfile(wifi_src):
         target = os.path.join(system_dir, "bin", "a52sxq-wifi-fix.sh")
         fsops.copy_file(wifi_src, target)
@@ -620,15 +620,13 @@ def apply_a52sxq_patches(
         "libdrm_fod.so",
         "sec_touchscreen.kl",
     ):
-        cfg_src = os.path.join(PATCHES_OOS, "system", "etc", "a52sxq", cfg_name)
+        cfg_src = os.path.join(DEVICE_DIR, "etc", cfg_name)
         if os.path.isfile(cfg_src):
             target = os.path.join(system_dir, "etc", "a52sxq", cfg_name)
             os.makedirs(os.path.dirname(target), exist_ok=True)
             fsops.copy_file(cfg_src, target)
             os.chmod(target, 0o644)
-    overlay_src = os.path.join(
-        PATCHES_OOS, "product", "overlay", "A52sxqDisplayOverlay.apk"
-    )
+    overlay_src = os.path.join(DEVICE_DIR, "overlay", "A52sxqDisplayOverlay.apk")
     if os.path.isfile(overlay_src):
         target = os.path.join(stage_product, "overlay", "A52sxqDisplayOverlay.apk")
         fsops.copy_file(overlay_src, target)
@@ -676,7 +674,7 @@ def apply_a52sxq_patches(
 
     # 6. Verified ColorOS 17 + a52sxq properties.
     prop_lines: list[str] = []
-    system_prop = os.path.join(PATCHES_OOS, "system.prop")
+    system_prop = os.path.join(DEVICE_DIR, "system.prop")
     if os.path.isfile(system_prop):
         with open(system_prop) as f:
             prop_lines = f.read().splitlines()
@@ -705,8 +703,8 @@ def apply_a52sxq_patches(
 
     # 7. Optional personal ADB pubkey.
     if adb_pubkey:
-        from tools.image.adb import install_public_key, set_auth_mode
-        from tools.porting import pipeline as _pipeline
+        from port.image.adb import install_public_key, set_auth_mode
+        from port.core import pipeline as _pipeline
 
         _pipeline.force_enable_usb_debugging(ctx)
         with open(adb_pubkey, "rb") as f:
@@ -804,19 +802,19 @@ def _find_mkfs_erofs() -> str:
     if platform.system() == "Darwin":
         bundled.append(
             os.path.join(
-                REPO_ROOT, "tools", "bin", "Darwin", "local", "mkfs.erofs"
+                REPO_ROOT, "prebuilts", "bin", "Darwin", "local", "mkfs.erofs"
             )
         )
         bundled.append(
-            os.path.join(REPO_ROOT, "tools", "bin", "Darwin", "x86_64", "mkfs.erofs")
+            os.path.join(REPO_ROOT, "prebuilts", "bin", "Darwin", "x86_64", "mkfs.erofs")
         )
     elif platform.system() == "Linux":
         machine = platform.machine() or "x86_64"
         bundled.append(
-            os.path.join(REPO_ROOT, "tools", "bin", "Linux", machine, "mkfs.erofs")
+            os.path.join(REPO_ROOT, "prebuilts", "bin", "Linux", machine, "mkfs.erofs")
         )
         bundled.append(
-            os.path.join(REPO_ROOT, "tools", "bin", "Linux", "x86_64", "mkfs.erofs")
+            os.path.join(REPO_ROOT, "prebuilts", "bin", "Linux", "x86_64", "mkfs.erofs")
         )
     candidates = bundled + [
         "/opt/homebrew/bin/mkfs.erofs",
@@ -860,14 +858,14 @@ def build_partition_images(
 ) -> tuple[str, str]:
     """Builds system.img + product.img into out_dir, enforcing the
     samsung_dynamic_partitions budget. Returns (system_img, product_img)."""
-    from tools.image.builder import (
+    from port.image.builder import (
         _fs_config_root,
         _prepare_source,
         _strip_host_xattrs,
         build_system_image,
     )
-    from tools.image.contexts import prepare_file_contexts
-    from tools.host.env import configure_environment
+    from port.image.contexts import prepare_file_contexts
+    from port.host.env import configure_environment
 
     configure_environment()
     os.makedirs(out_dir, exist_ok=True)

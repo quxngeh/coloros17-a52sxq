@@ -6,7 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-import fsops
+from port.core import fsops
 
 _KEY_FORMAT = struct.Struct("<II256s256sI")
 

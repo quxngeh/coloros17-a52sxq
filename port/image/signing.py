@@ -5,7 +5,7 @@ import sys
 
 from Crypto.PublicKey import RSA
 
-import fsops
+from port.core import fsops
 
 AVB_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "avb")
 AVBTOOL = os.path.join(AVB_DIR, "avbtool.py")

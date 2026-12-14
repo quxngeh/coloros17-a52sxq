@@ -2,8 +2,8 @@ import json
 import os
 import re
 
-import fsops
-from assets import ensure_extracted, is_packed
+from port.core import fsops
+from port.core.pack_assets import ensure_extracted, is_packed
 
 from . import vendors
 from .binary import patch_init

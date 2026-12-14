@@ -2,7 +2,7 @@ import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-import fsops
+from port.core import fsops
 
 from .properties import SettingsProp
 

@@ -1,7 +1,7 @@
 import os
 from collections.abc import Iterable
 
-import fsops
+from port.core import fsops
 
 from . import assets, vendors
 from .context import PatchContext
