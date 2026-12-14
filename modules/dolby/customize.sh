@@ -22,8 +22,6 @@ case "${current%% *}" in
   *) abort 'Unexpected audio effects. Check other audio modules.' ;;
 esac
 set_perm "$MODPATH/system/vendor/etc/audio_effects.xml" 0 0 0644 u:object_r:vendor_configs_file:s0 || abort 'Vendor XML labelling failed.'
-set_perm "$MODPATH/system/vendor/etc/dax3_media_codecs_dolby_audio.xml" 0 0 0644 u:object_r:vendor_configs_file:s0 || abort 'Dolby codec XML labelling failed.'
-set_perm "$MODPATH/system/vendor/etc/media_codecs_yupik_v1.xml" 0 0 0644 u:object_r:vendor_configs_file:s0 || abort 'Vendor codecs XML labelling failed.'
 ui_print 'Installing A52Dax update to /data/app...'
 pm install -r -d "$MODPATH/A52Dax-update.apk" || abort 'Failed to install A52Dax update APK.'
 rm -f "$MODPATH/A52Dax-update.apk"

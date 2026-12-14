@@ -16,7 +16,7 @@ from port.fs.ext4 import Ext4Filesystem  # noqa: E402
 
 UUID = "6ab06da4-c516-4611-8166-452799218539"
 AUDIO_EFFECTS_SHA256 = "7dc84485903fb675a8713eef62908dda0d6804de2a220902456a5ad1374176fc"
-OUT_ZIP = ROOT / "out" / "A52s-ColorOS17-DolbyAtmos-v0.8.zip"
+OUT_ZIP = ROOT / "out" / "A52s-ColorOS17-DolbyAtmos-v0.8.1.zip"
 
 
 def overlay(source: bytes) -> bytes:
