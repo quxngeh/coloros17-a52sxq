@@ -26,6 +26,12 @@ a downstream fork of erofs-utils (GPL-2.0-or-later) built with Android's
 fs_config and file_contexts support, as in e2fsdroid. The fork's repository
 hosts their source.
 
+The exception is tools/bin/Darwin/local/mkfs.erofs, which is built locally
+from upstream erofs-utils 1.8.10 (GPL-2.0-or-later,
+https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git)
+with --enable-multithreading plus the upstream macOS pthread mutex fix,
+linked against AOSP libcutils fs_config/canned_fs_config and libselinux.
+
 The optional tools/puffpatch helper links puffdiff 0.1.0 (BSD-3-Clause),
 by ril3y, derived from AOSP/ChromiumOS external/puffin:
 https://github.com/ril3y/puffdiff-rs

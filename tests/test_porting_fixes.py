@@ -5965,3 +5965,13 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
         assert offset % 4096 == 0
         f.seek(offset)
         assert f.read(1024) == system_bytes[:1024]
+
+
+def test_a52sxq_mkfs_workers_flag():
+    from tools.a52sxq_port import _mkfs_erofs_workers_flag
+
+    flag = _mkfs_erofs_workers_flag(
+        " --workers=#           set the number of worker threads to #\n"
+    )
+    assert flag == f"--workers={os.cpu_count() or 1}"
+    assert _mkfs_erofs_workers_flag("usage: mkfs.erofs [options]") is None

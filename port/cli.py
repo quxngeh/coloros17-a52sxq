@@ -444,6 +444,8 @@ def apply_a52sxq_patches(
     else:
         os.makedirs(stage_product)
 
+    log(f"[timing] tree assembly (_copy_tree): {time.monotonic() - t_asm:.1f}s")
+
     # 1. Minimal debloat — stock apps/themes/fonts/sounds all preserved.
     for rel in DEBLOAT_PATHS + (() if cn_cards else CN_CARD_PATHS):
         target = os.path.join(stage_system, rel)
@@ -717,7 +719,6 @@ def apply_a52sxq_patches(
     if release:
         _check_release_props(stage_system, stage_product, log)
 
-    log(f"[timing] tree assembly (_copy_tree): {time.monotonic() - t_asm:.1f}s")
     return stage_system, stage_product
 
 
@@ -782,6 +783,13 @@ def _mkfs_erofs_help(binary: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return res.stdout + res.stderr
+
+
+def _mkfs_erofs_workers_flag(help_text: str) -> str | None:
+    """--workers=<cpu count> when the mkfs.erofs build supports threading."""
+    if "--workers" in help_text:
+        return f"--workers={os.cpu_count() or 1}"
+    return None
 
 
 def _find_mkfs_erofs() -> str:
@@ -967,8 +975,9 @@ def build_partition_images(
             "--mount-point=/",
             "--product-out=" + os.path.abspath(fs_config_root),
         ]
-        if sys.platform == "darwin" and "--workers" in _mkfs_erofs_help(mkfs):
-            cmd.append("--workers=1")
+        workers_flag = _mkfs_erofs_workers_flag(_mkfs_erofs_help(mkfs))
+        if workers_flag:
+            cmd.append(workers_flag)
         if contexts and os.path.isfile(contexts):
             cmd.append("--file-contexts=" + os.path.abspath(contexts))
         cmd += [system_img, os.path.abspath(stage_system)]
