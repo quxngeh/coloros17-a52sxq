@@ -1,3 +1,31 @@
+Checkpoint 2026-12-14 13:23 • Very difficult / fragile
+------------------------------------------------------
+After reboot init and system_server saw the module but zygote64 and Camera
+lacked BOTH /product/app/OplusCamera and the SDK. CoreComponentFactory
+missing then GraphicsEnvironment Resources NPE. Explicit KSU per-app
+umount_modules=false didn't help. Restored use_default=true, allow_su=false,
+stored flag now true. Check namespace paths before following older notes.
+Local ignored out/oplus-camera-live13 contains live13.jar, patch.py and
+solo.sh (experimental diagnostic only, startup race, do not ship).
+Scratch /private/tmp/a52photo.y2u0zw has 20767.log and decoded trees.
+After staging live12 as below, staged a copy of APK and 42 libs under
+$S/app/OplusCamera/{OplusCamera.apk,lib/arm64} and SDK under
+$S/framework/com.oplus.camera.unit.sdk.jar (system_file, dirs 755,
+files 644). solo.sh via adb shell su -M runs read-only overlay mounts
+inside only the stopped Camera process namespace then resumes it.
+Verify device and UID before use. This restored live12 preview, PID 20767.
+Shutter at 13:21:27 produced 1 still frame, timestamp 2362609212005,
+orientation 90, thumbnail matching timestamp but metadata missing,
+insert_media_fail then wait_thumbnail. Row 323 pending, null size.
+Camera survived. Enforcing, property AVCs persist.
+ConsumerImpl$InnerCameraPictureCallbackAdapter$5.run skips normal
+onCaptureCompleted for null ApsResult. live13.patch is incremental AFTER
+live12.patch. Pass frame timestamp and dimensions, log A52JpegBytes.
+Built SHA256 1eb3f4b97b83e78f873eed428010848b67ca48b02322d75f16439965a91ecc74.
+Startup race hit missing SDK then missing APK. NO live13 shutter validation.
+Next stabilize module visibility, test completion callback and verify actual
+published JPEG decode. Keep Aperture. No flash, push or reboot authorized.
+
 OplusCamera on Galaxy A52s 5G • Engineering handoff • 2026-12-14
 ================================================================
 
