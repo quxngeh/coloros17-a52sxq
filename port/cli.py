@@ -7,9 +7,11 @@ a52sxq patches verified on-device.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,8 @@ RESERVED_VENDOR_ODM_BYTES = 1_300_000_000
 MAX_SYSTEM_PRODUCT_BYTES = SUPER_SIZE - RESERVED_VENDOR_ODM_BYTES
 # Optional --bundle images for a standalone zip, flashed byte-for-byte (never
 # patched). Logical ones live in super next to system/product.
+ZIP_DEFLATE_LEVEL = 6
+
 BUNDLE_LOGICAL = ("vendor", "odm")
 BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
 # vbmeta sits on a write-protected UFS LUN (sde) on a52sxq: recovery gets
@@ -138,6 +142,19 @@ def default_log(message: str) -> None:
     print(message, flush=True)
 
 
+class _PhaseTimer:
+    """Logs elapsed seconds per build phase."""
+
+    def __init__(self, log):
+        self.log = log
+        self.t0 = time.monotonic()
+
+    def mark(self, name: str) -> None:
+        now = time.monotonic()
+        self.log(f"[timing] {name}: {now - self.t0:.1f}s")
+        self.t0 = now
+
+
 def extract_and_unpack(
     firmware: str, work_dir: str, reuse_cache: bool = False, log=default_log
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -217,6 +234,29 @@ def extract_and_unpack(
 def _copy_tree(src: str, dst: str, log=default_log) -> None:
     if not os.path.isdir(src):
         return
+    if sys.platform == "darwin":
+        # cp -c = APFS clonefile: instant copy-on-write copies for the ~10 GB
+        # of unpacked partition trees assembled into stage/ each build.
+        # CoW is safe where hardlinks are not: patches editing staged files
+        # never touch the cached unpacked tree.
+        try:
+            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+            if not os.path.exists(dst):
+                res = subprocess.run(
+                    ["cp", "-Rc", src, dst], capture_output=True, text=True
+                )
+            else:
+                os.makedirs(dst, exist_ok=True)
+                res = subprocess.run(
+                    ["cp", "-Rc", src + "/.", dst],
+                    capture_output=True,
+                    text=True,
+                )
+            if res.returncode == 0:
+                return
+            log(f"cp -c fallback ({res.stderr.strip()}); using copytree")
+        except OSError:
+            pass
     shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
 
 
@@ -348,6 +388,7 @@ def apply_a52sxq_patches(
     stage_system = os.path.join(stage, "system")
     stage_product = os.path.join(stage, "product")
 
+    t_asm = time.monotonic()
     log("Assembling direct a52sxq system-as-root tree")
     # SAR rootfs: copy the system partition root (contains system/, init...).
     _copy_tree(partition_dirs["system"], stage_system, log)
@@ -676,6 +717,7 @@ def apply_a52sxq_patches(
     if release:
         _check_release_props(stage_system, stage_product, log)
 
+    log(f"[timing] tree assembly (_copy_tree): {time.monotonic() - t_asm:.1f}s")
     return stage_system, stage_product
 
 
@@ -875,6 +917,7 @@ def build_partition_images(
             json.dump(merged_labels, f)
 
     # product.img — ext4, mounted at /product.
+    t_prod = time.monotonic()
     log("Building product.img (ext4)")
     product_size = _dir_size(stage_product) + 64 * 1024 * 1024
     product_size = _round_up(product_size, 4096)
@@ -890,12 +933,14 @@ def build_partition_images(
     )
     if rc != 0:
         raise RuntimeError("product.img build failed")
+    log(f"[timing] product.img: {time.monotonic() - t_prod:.1f}s")
 
     # system.img — erofs (proven on the 5.4.302 kernel) or ext4.
     log(f"Building system.img ({system_fs})")
     if system_fs == "erofs":
         _prepare_source(stage_system, "/")
         _strip_host_xattrs(stage_system)
+        t_ctx = time.monotonic()
         contexts = prepare_file_contexts(
             stage_system,
             os.path.join(staging, "system_file_contexts"),
@@ -927,12 +972,15 @@ def build_partition_images(
         if contexts and os.path.isfile(contexts):
             cmd.append("--file-contexts=" + os.path.abspath(contexts))
         cmd += [system_img, os.path.abspath(stage_system)]
+        log(f"[timing] contexts/fs_config: {time.monotonic() - t_ctx:.1f}s")
         log(f"Running {mkfs} -zlz4hc,9 (legacy-compress)")
+        t_mkfs = time.monotonic()
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0 or not os.path.isfile(system_img):
             raise RuntimeError(
                 f"mkfs.erofs failed ({res.returncode}):\n{res.stdout}\n{res.stderr}"
             )
+        log(f"[timing] mkfs.erofs: {time.monotonic() - t_mkfs:.1f}s")
         _check_recovery_erofs(system_img)
     else:
         system_size = _dir_size(stage_system) + 256 * 1024 * 1024
@@ -1005,6 +1053,21 @@ def _physical_write_failure(part: str) -> str:
     return f'abort "{part}.img write failed"'
 
 
+def _coloros_header(display_id: str) -> tuple[str, str]:
+    """Derives the installer header from a donor display_id like
+    'PKX110_17.0.1.201(CN01)' -> ("ColorOS 17.0.1 ...", "OnePlus 13T (PKX110)").
+    Falls back to ("ColorOS 17", "PKX110") when parsing fails."""
+    ver, model = "17", "PKX110"
+    mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
+    if mo:
+        model = mo.group(1)
+        ver = mo.group(2)
+    return (
+        f"ColorOS {ver} for Galaxy A52s 5G (a52sxq) by quxng",
+        f"Ported from OnePlus 13T ({model})",
+    )
+
+
 def render_update_binary(
     system_size: int,
     product_size: int,
@@ -1013,6 +1076,7 @@ def render_update_binary(
     sys_offset_4k: int = 0,
     sys_size_4k: int = 0,
     bundle: dict | None = None,
+    display_id: str = "",
 ) -> str:
     """Renders the POSIX sh TWRP update-binary. Independently testable.
 
@@ -1031,7 +1095,6 @@ def render_update_binary(
     bundle_resize = "".join(
         f"""umount /{p} 2>/dev/null
 $LPTOOLS unmap {p} 2>/dev/null
-ui_print "Resizing {p} to {bundle[p]} bytes..."
 $LPTOOLS resize {p} {bundle[p]} || $LPTOOLS create {p} {bundle[p]} || abort "lptools resize/create {p} failed"
 """
         for p in logical
@@ -1039,7 +1102,7 @@ $LPTOOLS resize {p} {bundle[p]} || $LPTOOLS create {p} {bundle[p]} || abort "lpt
     bundle_write = "".join(
         f"""$LPTOOLS map {p} || abort "lptools map {p} failed"
 [ -b /dev/block/mapper/{p} ] || abort "/dev/block/mapper/{p} missing after map"
-ui_print "Writing bundled {p}.img..."
+ui_print "Flashing {p}..."
 unzip -p "$ZIPFILE" images/{p}.img | dd of=/dev/block/mapper/{p} bs=4M conv=fsync 2>/dev/null || abort "{p}.img write failed"
 """
         for p in logical
@@ -1050,10 +1113,8 @@ PART_SIZE=$(blockdev --getsize64 "$DEV" 2>/dev/null)
 [ -z "$PART_SIZE" ] || [ "$PART_SIZE" -ge {bundle[p]} ] || abort "{p}.img ({bundle[p]} bytes) is larger than the {p} partition ($PART_SIZE)"
 NEW_SUM=$(unzip -p "$ZIPFILE" images/{p}.img | sha256sum | cut -d' ' -f1)
 CUR_SUM=$(head -c {bundle[p]} "$DEV" 2>/dev/null | sha256sum | cut -d' ' -f1)
-if [ "$NEW_SUM" = "$CUR_SUM" ]; then
-  ui_print "{p} already matches the bundled image, skipped"
-else
-  ui_print "Writing bundled {p}.img..."
+if [ "$NEW_SUM" != "$CUR_SUM" ]; then
+  ui_print "Flashing {p}..."
   if ! unzip -p "$ZIPFILE" images/{p}.img | dd of="$DEV" bs=4M conv=fsync 2>/dev/null; then
     {_physical_write_failure(p)}
   fi
@@ -1061,12 +1122,7 @@ fi
 """
         for p in physical
     )
-    if bundle:
-        done_msg = (
-            "Bundled partitions flashed: " + " ".join(logical + physical)
-        )
-    else:
-        done_msg = "Keep the PixelOS 17 vendor/odm/boot/dtbo/vendor_boot - untouched."
+    hdr1, hdr2 = _coloros_header(display_id)
     return f"""#!/sbin/sh
 # ColorOS 17 -> a52sxq direct port installer (TWRP/OrangeFox)
 OUTFD=$2
@@ -1099,10 +1155,8 @@ SYS_SIZE_4K={sys_size_4k:012d}
 SYS_OFFSET_4K=$(echo "$SYS_OFFSET_4K" | sed 's/^0*//')
 SYS_SIZE_4K=$(echo "$SYS_SIZE_4K" | sed 's/^0*//')
 
-ui_print " "
-ui_print "ColorOS 17 for Samsung Galaxy A52s 5G (a52sxq)"
-ui_print "Direct firmware port - system: $SYSTEM_FS, product: $PRODUCT_FS"
-ui_print " "
+ui_print "{hdr1}"
+ui_print "{hdr2}"
 
 # Device assertion (skip with: touch /tmp/a52sxq_skip_assert)
 if [ ! -f /tmp/a52sxq_skip_assert ]; then
@@ -1122,7 +1176,6 @@ if [ -z "$LPTOOLS" ] && [ -x /system/bin/lptools ]; then
 fi
 [ -n "$LPTOOLS" ] || abort "lptools not found in this recovery"
 
-ui_print "Resizing logical partitions in $SUPER_GROUP..."
 set_progress 0.05
 
 umount /system 2>/dev/null
@@ -1134,10 +1187,8 @@ $LPTOOLS unmap product 2>/dev/null
 
 # Shrink product first: this frees the previous ROM's product space inside
 # super BEFORE system grows into it. vendor and odm stay 100% untouched.
-ui_print "Resizing product to $PRODUCT_SIZE bytes..."
 $LPTOOLS resize product $PRODUCT_SIZE || abort "lptools resize product failed"
-{bundle_resize}ui_print "Resizing system to $SYSTEM_SIZE bytes..."
-$LPTOOLS resize system $SYSTEM_SIZE || abort "lptools resize system failed"
+{bundle_resize}$LPTOOLS resize system $SYSTEM_SIZE || abort "lptools resize system failed"
 
 $LPTOOLS map system || abort "lptools map system failed"
 $LPTOOLS map product || abort "lptools map product failed"
@@ -1152,7 +1203,7 @@ unzip -l "$ZIPFILE" images/product.img >/dev/null 2>&1 || abort "images/product.
 
 # system.img is > 4 GiB: TWRP's toybox unzip cannot stream ZIP64 entries,
 # so the payload is dd'd straight out of the zip at its 4096-aligned offset.
-ui_print "Writing system.img ($SYSTEM_FS)..."
+ui_print "Flashing system..."
 set_progress 0.2
 dd if="$ZIPFILE" of="$SYS_DEV" bs=4096 skip="$SYS_OFFSET_4K" count="$SYS_SIZE_4K" conv=fsync 2>/dev/null || abort "system.img write failed"
 
@@ -1163,15 +1214,13 @@ else
   SYSMAGIC=$(dd if="$SYS_DEV" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' ')
   [ "$SYSMAGIC" = "53ef" ] || abort "system.img verification failed (ext4 magic=$SYSMAGIC)"
 fi
-ui_print "system.img verified on-device"
 
-ui_print "Writing product.img ($PRODUCT_FS)..."
+ui_print "Flashing product..."
 set_progress 0.7
 unzip -p "$ZIPFILE" images/product.img | dd of="$PROD_DEV" bs=4M conv=fsync 2>/dev/null || abort "product.img write failed"
 
 PRODMAGIC=$(dd if="$PROD_DEV" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' ')
 [ "$PRODMAGIC" = "53ef" ] || abort "product.img verification failed (ext4 magic=$PRODMAGIC)"
-ui_print "product.img verified on-device"
 
 {bundle_write}set_progress 0.95
 sync
@@ -1179,15 +1228,9 @@ sync
 # Stale dex caches reference the previous ROM's framework.
 if [ -d /data/system/package_cache ]; then
   rm -rf /data/system/package_cache/* 2>/dev/null
-  ui_print "Cleared /data/system/package_cache"
 fi
 
 set_progress 1.0
-ui_print " "
-ui_print "ColorOS 17 installed for a52sxq!"
-ui_print "{done_msg}"
-ui_print "First install from another ROM: Format Data before rebooting!"
-ui_print " "
 exit 0
 """
 
@@ -1296,32 +1339,42 @@ def build_twrp_zip(
                 digest.update(chunk)
         return digest.hexdigest()
 
+    # Hash all image payloads once, in parallel (build-info + verification).
+    all_imgs = [system_img, product_img] + [
+        bundle_imgs[p] for p in bundle_imgs
+    ]
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(8, len(all_imgs))
+    ) as pool:
+        digests = list(pool.map(sha256, all_imgs))
+    img_sha = dict(zip(all_imgs, digests))
+
     info_lines = [
         f"source: {source_name}",
         f"built: {time.strftime('%Y-%m-%d %H:%M:%S %z')}",
-        f"system.img: {system_size} bytes ({system_fs}) sha256={sha256(system_img)}",
-        f"product.img: {product_size} bytes ({product_fs}) sha256={sha256(product_img)}",
+        f"system.img: {system_size} bytes ({system_fs}) sha256={img_sha[system_img]}",
+        f"product.img: {product_size} bytes ({product_fs}) sha256={img_sha[product_img]}",
         f"super: {SUPER_SIZE} bytes group={SUPER_GROUP}",
     ]
     for part, path in bundle_imgs.items():
         info_lines.append(
-            f"bundled {part}.img: {bundle_sizes[part]} bytes sha256={sha256(path)}"
+            f"bundled {part}.img: {bundle_sizes[part]} bytes sha256={img_sha[path]}"
         )
     for key, value in (extra_info or {}).items():
         info_lines.append(f"{key}: {value}")
 
-    updater_script = "# Dummy file; flasher logic is in update-binary\n"
+    hdr1, hdr2 = _coloros_header((extra_info or {}).get("display_id", ""))
+    updater_script = (
+        f"# Dummy file; flasher logic is in update-binary\n# {hdr1}\n# {hdr2}\n"
+    )
     build_info = "\n".join(info_lines) + "\n"
 
-    # Exact zip layout pre-computation. TWRP's toybox unzip cannot stream
-    # >4 GiB ZIP64 entries, so images/system.img is dd'd straight out of the
-    # zip at a 4096-aligned payload offset. Everything before it is small
-    # (<300 MB, non-ZIP64 offsets) so recovery can extract update-binary and
-    # images/product.img normally. All entries are ZIP_STORED: stored record
-    # sizes are exactly computable (30 + len(name) + len(extra) + payload,
-    # zip64 extra = 20 bytes for the >4 GiB system.img), and the zero-padded
-    # fixed-width constants keep update-binary's length independent of the
-    # final offset values.
+    # Zip layout: TWRP's toybox unzip cannot stream >4 GiB ZIP64 entries, so
+    # images/system.img is ZIP_STORED at a 4096-aligned payload offset that
+    # update-binary dd's straight out of the zip. Every other image is
+    # ZIP_DEFLATED. Because deflated sizes aren't known until written, the
+    # offset is measured from the output file position after the last
+    # deflated entry instead of pre-computed from stored sizes.
     name_updater = "META-INF/com/google/android/updater-script"
     name_info = "build-info.txt"
     name_binary = "META-INF/com/google/android/update-binary"
@@ -1329,53 +1382,67 @@ def build_twrp_zip(
     name_pad = "META-INF/a52sxq_pad"
     name_system = "images/system.img"
 
-    # update-binary length is constant for any values (fixed-width fields)
-    probe_binary = render_update_binary(
-        system_size, product_size, system_fs, product_fs, 0, 0, bundle_sizes
-    )
-
-    pos = 0
-    pos += 30 + len(name_updater) + len(updater_script)
-    pos += 30 + len(name_info) + len(build_info)
-    pos += 30 + len(name_product) + product_size
-    for part in bundle_imgs:
-        pos += 30 + len(f"images/{part}.img") + bundle_sizes[part]
-    pos += 30 + len(name_binary) + len(probe_binary)
-    pad_header = 30 + len(name_pad)
-    sys_header = 30 + len(name_system) + 20  # zip64 extra for >4 GiB stored
-    base = pos + pad_header + sys_header
-    pad_len = (4096 - (base % 4096)) % 4096
-    sys_payload_offset = base + pad_len
-    assert sys_payload_offset % 4096 == 0
-    sys_offset_4k = sys_payload_offset // 4096
-    sys_size_4k = system_size // 4096
-
-    update_binary = render_update_binary(
-        system_size, product_size, system_fs, product_fs,
-        sys_offset_4k, sys_size_4k, bundle_sizes,
-    )
-    assert len(update_binary) == len(probe_binary), (
-        "update-binary length must be independent of the offset values"
-    )
-
     os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
     log(f"Packaging {output_zip}")
-    with zipfile.ZipFile(output_zip, "w", allowZip64=True) as z:
+    zlevel = ZIP_DEFLATE_LEVEL
+    with zipfile.ZipFile(
+        output_zip, "w", allowZip64=True, compresslevel=zlevel
+    ) as z:
         z.writestr(
             name_updater, updater_script, compress_type=zipfile.ZIP_STORED
         )
         z.writestr(name_info, build_info, compress_type=zipfile.ZIP_STORED)
         z.write(
-            product_img, name_product, compress_type=zipfile.ZIP_STORED
+            product_img, name_product, compress_type=zipfile.ZIP_DEFLATED
         )
         for part, path in bundle_imgs.items():
-            z.write(path, f"images/{part}.img", compress_type=zipfile.ZIP_STORED)
+            z.write(
+                path, f"images/{part}.img",
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+
+        # Measured position: the next local header starts here. update-binary
+        # (which embeds the real offset) and the alignment pad still precede
+        # system.img, so reserve their worst-case headers + known lengths.
+        pos = z.fp.tell()
+        binary_len = len(
+            render_update_binary(
+                system_size, product_size, system_fs, product_fs,
+                0, 0, bundle_sizes,
+                display_id=(extra_info or {}).get("display_id", ""),
+            )
+        )
+        sys_header = 30 + len(name_system) + 20  # zip64 extra for stored
+        base = (
+            pos
+            + 30 + len(name_binary) + binary_len
+            + 30 + len(name_pad)
+            + sys_header
+        )
+        pad_len = (4096 - (base % 4096)) % 4096
+        sys_payload_offset = base + pad_len
+        assert sys_payload_offset % 4096 == 0
+        assert sys_payload_offset < (1 << 32), (
+            "everything before system.img must stay non-ZIP64 (<4 GiB)"
+        )
+        sys_offset_4k = sys_payload_offset // 4096
+        sys_size_4k = system_size // 4096
+
+        update_binary = render_update_binary(
+            system_size, product_size, system_fs, product_fs,
+            sys_offset_4k, sys_size_4k, bundle_sizes,
+            display_id=(extra_info or {}).get("display_id", ""),
+        )
+        assert len(update_binary) == binary_len, (
+            "update-binary length changed between probe and real render"
+        )
+        assert f"SYS_OFFSET_4K={sys_offset_4k:012d}" in update_binary
         z.writestr(
             name_binary, update_binary, compress_type=zipfile.ZIP_STORED
         )
         z.writestr(name_pad, b"\0" * pad_len, compress_type=zipfile.ZIP_STORED)
         # force_zip64 pins the 20-byte zip64 extra even for small test images
-        # so the pre-computed layout math holds for every image size.
+        # so the measured layout math holds for every image size.
         sys_zinfo = zipfile.ZipInfo(name_system)
         sys_zinfo.compress_type = zipfile.ZIP_STORED
         with z.open(sys_zinfo, mode="w", force_zip64=True) as out_f, open(
@@ -1385,29 +1452,63 @@ def build_twrp_zip(
                 out_f.write(chunk)
 
     # Verify the layout actually produced by zipfile before trusting it.
-    with open(output_zip, "rb") as f:
-        with zipfile.ZipFile(output_zip) as z:
-            sys_info = z.getinfo(name_system)
-            hdr = sys_info.header_offset
-            f.seek(hdr + 26)
-            import struct as _struct
+    import struct as _struct
 
-            nlen, xlen = _struct.unpack("<HH", f.read(4))
-            real_payload = hdr + 30 + nlen + xlen
-            if real_payload != sys_payload_offset:
-                raise RuntimeError(
-                    f"system.img payload offset mismatch: predicted "
-                    f"{sys_payload_offset}, actual {real_payload}"
-                )
-            f.seek(real_payload + 1024 if system_fs == "erofs" else real_payload + 1080)
-            magic = f.read(4 if system_fs == "erofs" else 2)
-            expected = (
-                b"\xe2\xe1\xf5\xe0" if system_fs == "erofs" else b"\x53\xef"
+    with zipfile.ZipFile(output_zip) as z:
+        sys_info = z.getinfo(name_system)
+        assert sys_info.header_offset + 30 + len(name_system) + 20 == (
+            sys_payload_offset
+        ), f"system.img local header misplaced at {sys_info.header_offset}"
+        # Every pre-system entry must be non-ZIP64 (32-bit offsets).
+        for info in z.infolist():
+            if info.filename == name_system:
+                break
+            assert info.header_offset < (1 << 32), info.filename
+        # Round-trip every deflated entry against the build-info digests.
+        for info in z.infolist():
+            if info.compress_type != zipfile.ZIP_DEFLATED:
+                continue
+            source_path = (
+                product_img
+                if info.filename == name_product
+                else bundle_imgs[os.path.basename(info.filename)[:-4]]
             )
-            if magic != expected:
-                raise RuntimeError(
-                    f"system.img magic mismatch at payload offset: {magic.hex()}"
-                )
+            digest = hashlib.sha256()
+            with z.open(info) as src:
+                for chunk in iter(lambda: src.read(8 * 1024 * 1024), b""):
+                    digest.update(chunk)
+            assert digest.hexdigest() == img_sha[source_path], (
+                f"deflated {info.filename} failed sha256 verification"
+            )
+    with open(output_zip, "rb") as f:
+        f.seek(sys_info.header_offset + 26)
+        nlen, xlen = _struct.unpack("<HH", f.read(4))
+        real_payload = sys_info.header_offset + 30 + nlen + xlen
+        if real_payload != sys_payload_offset:
+            raise RuntimeError(
+                f"system.img payload offset mismatch: predicted "
+                f"{sys_payload_offset}, actual {real_payload}"
+            )
+        # Byte-compare the payload edges and hash the whole stored range.
+        edge = min(1024 * 1024, system_size)
+        with open(system_img, "rb") as sf:
+            f.seek(real_payload)
+            assert f.read(edge) == sf.read(edge)
+            f.seek(real_payload + system_size - edge)
+            sf.seek(system_size - edge)
+            assert f.read(edge) == sf.read(edge)
+        f.seek(real_payload)
+        digest = hashlib.sha256()
+        remaining = system_size
+        while remaining:
+            chunk = f.read(min(8 * 1024 * 1024, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+        assert digest.hexdigest() == img_sha[system_img], (
+            "stored system.img payload failed sha256 verification"
+        )
     log(
         f"system.img payload at 4K block {sys_offset_4k} "
         f"(byte {sys_payload_offset}, {sys_size_4k} blocks)"
@@ -1513,9 +1614,11 @@ def main(argv=None) -> int:
         args.output = "coloros17-a52sxq-twrp.zip"
 
     log = default_log
+    timer = _PhaseTimer(log)
     partition_dirs, labels_root = extract_and_unpack(
         args.firmware, args.work_dir, reuse_cache=args.reuse_cache, log=log
     )
+    timer.mark("extract_and_unpack")
     stage_system, stage_product = apply_a52sxq_patches(
         partition_dirs,
         args.work_dir,
@@ -1526,6 +1629,7 @@ def main(argv=None) -> int:
         cn_cards=args.cn_cards,
         log=log,
     )
+    timer.mark("apply_a52sxq_patches")
     images_dir = os.path.join(args.work_dir, "images")
     system_img, product_img = build_partition_images(
         stage_system,
@@ -1536,6 +1640,7 @@ def main(argv=None) -> int:
         allow_oversize=args.allow_oversize,
         log=log,
     )
+    timer.mark("build_partition_images")
     extra = {}
     build_prop = os.path.join(stage_system, "system", "build.prop")
     if os.path.isfile(build_prop):
@@ -1556,6 +1661,7 @@ def main(argv=None) -> int:
         bundle_dir=args.bundle,
         log=log,
     )
+    timer.mark("build_twrp_zip")
     if not args.keep_work:
         shutil.rmtree(os.path.join(args.work_dir, "stage"), ignore_errors=True)
         shutil.rmtree(images_dir, ignore_errors=True)

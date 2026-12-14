@@ -2378,9 +2378,27 @@ def test_a52sxq_render_update_binary(tmp_path):
     assert "/dev/block/mapper/system" in script
     assert "/dev/block/mapper/product" in script
 
-    # package cache cleanup + format-data reminder
+    # package cache cleanup
     assert "package_cache" in script
-    assert "Format Data" in script
+
+    # quiet installer: two header lines + one Flashing line per write,
+    # everything else silent (aborts still print via abort())
+    import re as _re
+
+    progress = [
+        line
+        for line in script.splitlines()
+        if line.startswith('ui_print "')
+        and not line.startswith('ui_print "$') and "ERROR" not in line
+    ]
+    assert progress == [
+        'ui_print "ColorOS 17 for Galaxy A52s 5G (a52sxq) by quxng"',
+        'ui_print "Ported from OnePlus 13T (PKX110)"',
+        'ui_print "Flashing system..."',
+        'ui_print "Flashing product..."',
+    ]
+    assert "Format Data" not in script
+    assert "verified on-device" not in script
 
 
 def test_recovery_erofs_rejects_big_clusters(tmp_path):
@@ -2959,7 +2977,7 @@ def test_a52sxq_render_update_binary_hardened(tmp_path):
     assert 'unzip -l "$ZIPFILE" images/system.img' in script
     assert 'unzip -l "$ZIPFILE" images/product.img' in script
     assert script.index("images/system.img missing") < script.index(
-        "Writing system.img"
+        "Flashing system"
     )
     # system.img comes straight out of the zip via aligned dd (no toybox unzip)
     assert (
@@ -5680,8 +5698,10 @@ def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
     # mksh cannot redirect to TWRP's OUTFD=31 with >&N
     assert ">&$OUTFD" not in binary
     assert "> /proc/self/fd/$OUTFD" in binary
-    # identical partitions are skipped, not rewritten
-    assert "boot already matches the bundled image, skipped" in binary
+    # identical partitions are skipped silently, differing ones flash
+    assert 'if [ "$NEW_SUM" != "$CUR_SUM" ]' in binary
+    assert 'ui_print "Flashing boot..."' in binary
+    assert "already matches" not in binary
     # vbmeta (write-protected LUN in recovery) warns instead of aborting
     vb = binary[binary.index("by-name/vbmeta\n") :]
     vb = vb[: vb.index("\nfi\n") + 4]
@@ -5879,3 +5899,69 @@ def test_install_a52sxq_dolby_c2_missing_source(tmp_path, monkeypatch):
     assert not list(system_ext.iterdir())
     assert not list((system_image / "system").iterdir())
     assert any("Skipping a52sxq Dolby Codec2" in m for m in messages)
+
+
+def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
+    import re as _re
+    import struct as _struct
+    import zipfile as zf
+
+    from tools.a52sxq_port import build_twrp_zip
+
+    # a few-MiB fake build: system.img stored, product + bundle deflated
+    system_img = tmp_path / "system.img"
+    product_img = tmp_path / "product.img"
+    system_bytes = _write_fake_erofs(system_img, blocks=1024)
+    product_bytes = os.urandom(3 * 1024 * 1024)
+    product_img.write_bytes(product_bytes)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    vendor_bytes = os.urandom(2 * 1024 * 1024)
+    (bundle / "vendor.img").write_bytes(vendor_bytes)
+
+    out = tmp_path / "out.zip"
+    build_twrp_zip(
+        str(system_img),
+        str(product_img),
+        str(out),
+        source_name="fw.zip",
+        extra_info={"display_id": "PKX110_17.0.1.201(CN01)"},
+        bundle_dir=str(bundle),
+        log=lambda m: None,
+    )
+
+    with zf.ZipFile(out) as z:
+        assert z.getinfo("images/system.img").compress_type == zf.ZIP_STORED
+        for name in ("images/product.img", "images/vendor.img"):
+            assert z.getinfo(name).compress_type == zf.ZIP_DEFLATED
+        # deflated round-trips
+        assert z.read("images/product.img") == product_bytes
+        assert z.read("images/vendor.img") == vendor_bytes
+        assert z.read("images/system.img") == system_bytes
+        # header derived from display_id
+        binary = z.read("META-INF/com/google/android/update-binary").decode()
+        assert (
+            'ui_print "ColorOS 17.0.1 for Galaxy A52s 5G (a52sxq) by quxng"'
+            in binary
+        )
+        assert 'ui_print "Ported from OnePlus 13T (PKX110)"' in binary
+        assert 'ui_print "Flashing vendor..."' in binary
+        # bundle logical partition still resizes/maps silently
+        assert "Resizing vendor" not in binary
+        # every entry before system.img sits below 4 GiB (non-ZIP64)
+        for info in z.infolist():
+            if info.filename == "images/system.img":
+                break
+            assert info.header_offset < (1 << 32)
+        hdr = z.getinfo("images/system.img").header_offset
+
+    # the embedded SYS_OFFSET_4K lands exactly on the stored payload
+    offset = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
+    with open(out, "rb") as f:
+        f.seek(hdr + 26)
+        nlen, xlen = _struct.unpack("<HH", f.read(4))
+        payload = hdr + 30 + nlen + xlen
+        assert payload == offset
+        assert offset % 4096 == 0
+        f.seek(offset)
+        assert f.read(1024) == system_bytes[:1024]
