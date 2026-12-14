@@ -88,7 +88,7 @@ if [ "${#POSITIONAL[@]}" -lt 1 ]; then
 fi
 
 FIRMWARE="${POSITIONAL[0]}"
-OUTPUT="${POSITIONAL[1]:-coloros17-a52sxq-twrp.zip}"
+OUTPUT="${POSITIONAL[1]:-}"
 
 if [ "$FS" != "erofs" ] && [ "$FS" != "ext4" ]; then
     echo "Error: --fs must be erofs or ext4 (got: $FS)" >&2
@@ -126,5 +126,10 @@ if ! command -v java >/dev/null 2>&1; then
 fi
 
 cd "$SCRIPT_DIR"
-exec "$PYTHON" -m port.cli "$FIRMWARE" "$OUTPUT" \
-    --fs "$FS" --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"
+if [ -n "$OUTPUT" ]; then
+    exec "$PYTHON" -m port.cli "$FIRMWARE" "$OUTPUT" \
+        --fs "$FS" --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"
+else
+    exec "$PYTHON" -m port.cli "$FIRMWARE" \
+        --fs "$FS" --work-dir "$WORK_DIR" "${EXTRA_ARGS[@]}"
+fi

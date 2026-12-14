@@ -6275,3 +6275,14 @@ def test_patch_a52sxq_network_stack_retry_missing(tmp_path):
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     assert _patch_a52sxq_network_stack_retry(str(out_dir)) is False
+
+
+def test_default_output_zip():
+    from port.cli import _default_output_zip
+
+    assert _default_output_zip(
+        "PKX110_17.0.1.201(CN01)", "20261214"
+    ) == os.path.join("out", "ColorOS-17.0.1-a52sxq-20261214.zip")
+    assert _default_output_zip("", "20261214") == os.path.join(
+        "out", "ColorOS-17-a52sxq-20261214.zip"
+    )

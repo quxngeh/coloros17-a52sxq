@@ -1061,6 +1061,14 @@ def _physical_write_failure(part: str) -> str:
     return f'abort "{part}.img write failed"'
 
 
+def _default_output_zip(display_id: str, date_str: str | None = None) -> str:
+    mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
+    ver = mo.group(2) if mo else "17"
+    if date_str is None:
+        date_str = time.strftime("%Y%m%d")
+    return os.path.join("out", f"ColorOS-{ver}-a52sxq-{date_str}.zip")
+
+
 def _coloros_header(display_id: str) -> tuple[str, str]:
     """Derives the installer header from a donor display_id like
     'PKX110_17.0.1.201(CN01)' -> ("ColorOS 17.0.1 ...", "OnePlus 13T (PKX110)").
@@ -1545,7 +1553,7 @@ def main(argv=None) -> int:
         "output",
         nargs="?",
         default=None,
-        help="output TWRP zip (default: coloros17-a52sxq-twrp.zip)",
+        help="output TWRP zip (default: out/ColorOS-<ver>-a52sxq-<YYYYMMDD>.zip)",
     )
     parser.add_argument("--fs", choices=("erofs", "ext4"), default="erofs")
     parser.add_argument("--work-dir", default="./tmp/a52sxq_port")
@@ -1618,9 +1626,6 @@ def main(argv=None) -> int:
         return 0
     if not args.firmware:
         parser.error("firmware is required (or use --repack-from)")
-    if not args.output:
-        args.output = "coloros17-a52sxq-twrp.zip"
-
     log = default_log
     timer = _PhaseTimer(log)
     partition_dirs, labels_root = extract_and_unpack(
@@ -1658,10 +1663,12 @@ def main(argv=None) -> int:
                     extra["display_id"] = line.strip().split("=", 1)[1]
                 elif line.startswith("ro.build.fingerprint="):
                     extra["fingerprint"] = line.strip().split("=", 1)[1]
+    output_zip = args.output or _default_output_zip(extra.get("display_id", ""))
+    os.makedirs(os.path.dirname(output_zip) or ".", exist_ok=True)
     build_twrp_zip(
         system_img,
         product_img,
-        args.output,
+        output_zip,
         system_fs=args.fs,
         source_name=os.path.basename(str(args.firmware)),
         extra_info=extra,
