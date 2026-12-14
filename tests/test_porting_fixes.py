@@ -6286,3 +6286,37 @@ def test_default_output_zip():
     assert _default_output_zip("", "20261214") == os.path.join(
         "out", "ColorOS-17-a52sxq-20261214.zip"
     )
+
+
+def test_strip_prop_prefixes_game_voip_audio(tmp_path):
+    from port.oplus import _STRIP_PROP_PREFIXES, _strip_conflicting_props
+
+    expected = (
+        "ro.oplus.audio.game_low_latency=",
+        "ro.oplus.audio.support.low_latency_game=",
+        "ro.oplus.audio.support.low_latency_game_effect=",
+        "ro.oplus.audio.support.low_latency_game_effect.show_ui=",
+        "ro.oplus.audio.effect.speaker_geq=",
+        "ro.oplus.audio.voip_record_white_app_support=",
+    )
+    for prefix in expected:
+        assert prefix in _STRIP_PROP_PREFIXES
+
+    prop = tmp_path / "build.prop"
+    prop.write_text(
+        "ro.oplus.audio.game_low_latency=1\n"
+        "ro.oplus.audio.support.low_latency_game=1\n"
+        "ro.oplus.audio.support.low_latency_game_effect=1\n"
+        "ro.oplus.audio.support.low_latency_game_effect.show_ui=1\n"
+        "ro.oplus.audio.effect.speaker_geq=1\n"
+        "ro.oplus.audio.voip_record_white_app_support=1\n"
+        "ro.oplus.audio.effect.type=oplus\n"
+        "ro.product.brand=OnePlus\n"
+        "persist.sys.timezone=Europe/Oslo\n"
+    )
+    _strip_conflicting_props(str(prop))
+    out = prop.read_text()
+    for prefix in expected:
+        assert prefix not in out
+    assert "ro.product.brand=OnePlus" in out
+    assert "persist.sys.timezone=Europe/Oslo" in out
