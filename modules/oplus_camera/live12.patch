@@ -1,0 +1,266 @@
+--- a/smali/com/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder.smali
++++ b/smali/com/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder.smali
+@@ -109,7 +109,7 @@
+ 
+ # virtual methods
+ .method public declared-synchronized build()Lcom/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult;
+-    .locals 3
++    .locals 4
+ 
+     monitor-enter p0
+ 
+@@ -127,6 +127,38 @@
+     .line 166
+     iget-object v1, p0, Lcom/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder;->mApsDecisionResult:Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;
+ 
++    iget-object v2, p0, Lcom/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder;->mCaptureResult:Landroid/hardware/camera2/CaptureResult;
++    if-eqz v2, :a52_end
++    invoke-virtual {v2}, Landroid/hardware/camera2/CaptureResult;->getCameraId()Ljava/lang/String;
++    move-result-object v2
++    if-eqz v2, :a52_end
++    if-nez v1, :a52_id
++    new-instance v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;
++    invoke-direct {v1}, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;-><init>()V
++    iput-object v1, p0, Lcom/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder;->mApsDecisionResult:Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;
++    :a52_id
++    invoke-static {v2}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
++    move-result v2
++    iput v2, v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mCameraId:I
++    const/16 v2, 35
++    iput v2, v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mRequestFormat:I
++    const/4 v2, 1
++    iput v2, v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mMultiFrameCount:I
++    iget-object v2, p0, Lcom/oplus/ocs/camera/appinterface/CameraPreviewCallbackAdapter$PreviewResult$Builder;->mCaptureResult:Landroid/hardware/camera2/CaptureResult;
++    invoke-virtual {v2}, Landroid/hardware/camera2/CaptureResult;->getRequest()Landroid/hardware/camera2/CaptureRequest;
++    move-result-object v2
++    if-eqz v2, :a52_end
++    invoke-virtual {v2}, Landroid/hardware/camera2/CaptureRequest;->getTag()Ljava/lang/Object;
++    move-result-object v2
++    instance-of v3, v2, Lcom/oplus/ocs/camera/common/util/CameraRequestTag;
++    if-eqz v3, :a52_end
++    check-cast v2, Lcom/oplus/ocs/camera/common/util/CameraRequestTag;
++    iget-object v2, v2, Lcom/oplus/ocs/camera/common/util/CameraRequestTag;->mCaptureMode:Ljava/lang/String;
++    iget v3, v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mCameraId:I
++    invoke-static {v2, v3}, Lcom/oplus/ocs/camera/consumer/ApsDataConvert;->getApsModeName(Ljava/lang/String;I)Ljava/lang/String;
++    move-result-object v2
++    iput-object v2, v1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mCaptureMode:Ljava/lang/String;
++    :a52_end
+     const/4 v2, 0x0
+ 
+     invoke-virtual {v0, v1, v2}, Lcom/oplus/ocs/camera/appinterface/adapter/PreviewResultHelper;->setApsDecisionResult(Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;Z)V
+--- a/smali/com/oplus/ocs/camera/consumer/apsAdapter/ApsCameraMetadataKey.smali
++++ b/smali/com/oplus/ocs/camera/consumer/apsAdapter/ApsCameraMetadataKey.smali
+@@ -288,13 +288,8 @@
+     sput-object v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/ApsCameraMetadataKey;->KEY_CAPTURE_FRAME_NUMBER:Landroid/hardware/camera2/CaptureResult$Key;
+ 
+     .line 32
+-    new-instance v0, Landroid/hardware/camera2/CaptureResult$Key;
+-
+-    const-string v4, "com.oplus.sensor.timestamp"
+-
+     const-class v5, Ljava/lang/Long;
+-
+-    invoke-direct {v0, v4, v5}, Landroid/hardware/camera2/CaptureResult$Key;-><init>(Ljava/lang/String;Ljava/lang/Class;)V
++    sget-object v0, Landroid/hardware/camera2/CaptureResult;->SENSOR_TIMESTAMP:Landroid/hardware/camera2/CaptureResult$Key;
+ 
+     sput-object v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/ApsCameraMetadataKey;->KEY_OPLUS_SENSOR_TIMESTAMP:Landroid/hardware/camera2/CaptureResult$Key;
+ 
+--- a/smali/com/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl.smali
++++ b/smali/com/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl.smali
+@@ -997,6 +997,10 @@
+     .line 267
+     iget v0, p1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsInitParameter;->mApsModule:I
+ 
++    iget-object v0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;->mApsInterface:Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/ApsInterface;
++    instance-of v0, v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl;
++    if-nez v0, :cond_2
++    iget v0, p1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsInitParameter;->mApsModule:I
+     if-eq v2, v0, :cond_2
+ 
+     const/4 v0, 0x2
+@@ -1038,7 +1042,7 @@
+ .end method
+ 
+ .method public isApsCaptureAlgoInitializing()Z
+-    .locals 0
++    .locals 2
+ 
+     .line 127
+     iget-object p0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;->mbIsApsCaptureAlgoIniting:Ljava/util/concurrent/atomic/AtomicBoolean;
+@@ -1047,6 +1051,11 @@
+ 
+     move-result p0
+ 
++    if-eqz p0, :test_done
++    const-string v0, "A52sCamera"
++    const-string v1, "APS init pending"
++    invoke-static {v0, v1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
++    :test_done
+     return p0
+ .end method
+ 
+@@ -2099,3 +2108,16 @@
+     :cond_1
+     return-void
+ .end method
++
++.method public final a52sLocalReady()V
++    .locals 2
++    iget-object v0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;->mbIsApsCaptureAlgoIniting:Ljava/util/concurrent/atomic/AtomicBoolean;
++    const/4 v1, 0
++    invoke-virtual {v0, v1}, Ljava/util/concurrent/atomic/AtomicBoolean;->set(Z)V
++    iget-object v0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;->mApsCaptureAlgoInitSig:Landroid/os/ConditionVariable;
++    invoke-virtual {v0}, Landroid/os/ConditionVariable;->open()V
++    const-string v0, "A52sCamera"
++    const-string v1, "Local processor ready"
++    invoke-static {v0, v1}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
++    return-void
++.end method
+--- a/smali/com/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsUtils.smali
++++ b/smali/com/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsUtils.smali
+@@ -1425,7 +1425,7 @@
+     return-object v0
+ 
+     :cond_0
+-    const-string v0, "/odm"
++    const-string v0, "/data/user/0/com.oplus.camera/files/a52cam-live"
+ 
+     return-object v0
+ .end method
+--- a/smali/com/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl$ProcessHandler.smali
++++ b/smali/com/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl$ProcessHandler.smali
+@@ -80,8 +80,20 @@
+     .line 293
+     iget-object v0, p1, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsResult;->mDecisionResult:Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;
+ 
++    const/16 v1, 35
++    iput v1, v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mRequestFormat:I
++    iget-object v1, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl$PreviewFrame;->mMetadata:Landroid/hardware/camera2/CaptureResult;
++    if-eqz v1, :a52_default_id
++    invoke-virtual {v1}, Landroid/hardware/camera2/CaptureResult;->getCameraId()Ljava/lang/String;
++    move-result-object v1
++    if-eqz v1, :a52_default_id
++    invoke-static {v1}, Ljava/lang/Integer;->parseInt(Ljava/lang/String;)I
++    move-result v1
++    goto :a52_real_id
++    :a52_default_id
+     iget v1, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl$PreviewFrame;->mCameraId:I
+ 
++    :a52_real_id
+     iput v1, v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterDecision$DecisionResult;->mCameraId:I
+ 
+     .line 294
+--- a/smali/com/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl.smali
++++ b/smali/com/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl.smali
+@@ -513,6 +513,12 @@
+     iput-object v0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl;->mProcessHandler:Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl$ProcessHandler;
+ 
+     :cond_0
++    iget-object v0, p0, Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/NoneApsImpl;->mApsListener:Lcom/oplus/ocs/camera/consumer/apsAdapter/algorithm/ApsInterface$ApsListener;
++    instance-of p1, v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;
++    if-eqz p1, :a52_done
++    check-cast v0, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;
++    invoke-virtual {v0}, Lcom/oplus/ocs/camera/consumer/apsAdapter/adapter/ApsAdapterImpl;->a52sLocalReady()V
++    :a52_done
+     const/4 p0, 0x1
+ 
+     return p0
+--- a/smali/com/oplus/ocs/camera/producer/device/Camera2Impl.smali
++++ b/smali/com/oplus/ocs/camera/producer/device/Camera2Impl.smali
+@@ -10878,6 +10878,10 @@
+ 
+     move-result v7
+ 
++    const v9, 0x8000
++    if-lt v7, v9, :a52_standard
++    const/4 v7, 0x0
++    :a52_standard
+     new-instance v9, Ljava/util/ArrayList;
+ 
+     iget-object v11, v0, Lcom/oplus/ocs/camera/producer/device/Camera2Impl;->mOutputConfigurationMap:Ljava/util/LinkedHashMap;
+--- a/smali/com/oplus/ocs/camera/producer/info/CameraCharacteristicsWrapper.smali
++++ b/smali/com/oplus/ocs/camera/producer/info/CameraCharacteristicsWrapper.smali
+@@ -4744,6 +4744,46 @@
+     .end annotation
+ 
+     .line 493
++    sget-object v0, Lcom/oplus/ocs/camera/producer/info/CameraCharacteristicsWrapper;->KEY_CUSTOM_CAMERA_TYPE:Landroid/hardware/camera2/CameraCharacteristics$Key;
++    if-ne p1, v0, :a52_original
++    iget-object v0, p0, Lcom/oplus/ocs/camera/producer/info/CameraCharacteristicsWrapper;->mCameraId:Ljava/lang/String;
++    const-string v1, "0"
++    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v2
++    if-eqz v2, :a52_skip_0
++    const/16 v1, 0
++    filled-new-array {v1}, [I
++    move-result-object v1
++    return-object v1
++    :a52_skip_0
++    const-string v1, "1"
++    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v2
++    if-eqz v2, :a52_skip_1
++    const/16 v1, 1
++    filled-new-array {v1}, [I
++    move-result-object v1
++    return-object v1
++    :a52_skip_1
++    const-string v1, "2"
++    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v2
++    if-eqz v2, :a52_skip_2
++    const/16 v1, 2
++    filled-new-array {v1}, [I
++    move-result-object v1
++    return-object v1
++    :a52_skip_2
++    const-string v1, "54"
++    invoke-virtual {v1, v0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
++    move-result v2
++    if-eqz v2, :a52_skip_54
++    const/16 v1, 17
++    filled-new-array {v1}, [I
++    move-result-object v1
++    return-object v1
++    :a52_skip_54
++    :a52_original
+     iget-object v0, p0, Lcom/oplus/ocs/camera/producer/info/CameraCharacteristicsWrapper;->mCachedValues:Ljava/util/Map;
+ 
+     invoke-virtual {p1}, Landroid/hardware/camera2/CameraCharacteristics$Key;->getName()Ljava/lang/String;
+--- a/smali/com/oplus/ocs/camera/producer/mode/BaseMode.smali
++++ b/smali/com/oplus/ocs/camera/producer/mode/BaseMode.smali
+@@ -7370,7 +7370,7 @@
+ .end method
+ 
+ .method protected checkPreviewResult(Lcom/oplus/ocs/camera/common/util/CameraRequestTag;)Z
+-    .locals 4
++    .locals 5
+ 
+     .line 4277
+     iget-object v0, p0, Lcom/oplus/ocs/camera/producer/mode/BaseMode;->mPreviewResultLock:Ljava/lang/Object;
+@@ -7395,6 +7395,13 @@
+ 
+     iget v2, p1, Lcom/oplus/ocs/camera/common/util/CameraRequestTag;->mRearFrontCameraId:I
+ 
++    const-string v3, "A52sCamera"
++    invoke-static {v1}, Ljava/lang/Integer;->toString(I)Ljava/lang/String;
++    move-result-object v4
++    invoke-static {v3, v4}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
++    invoke-static {v2}, Ljava/lang/Integer;->toString(I)Ljava/lang/String;
++    move-result-object v4
++    invoke-static {v3, v4}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
+     if-ne v1, v2, :cond_2
+ 
+     iget-object v1, p0, Lcom/oplus/ocs/camera/producer/mode/BaseMode;->mTagMap:Ljava/util/Map;
+@@ -7439,6 +7446,11 @@
+     move-result-object p1
+ 
+     .line 4280
++    invoke-static {v1}, Ljava/lang/String;->valueOf(Ljava/lang/Object;)Ljava/lang/String;
++    move-result-object v4
++    const-string v3, "A52sCamera"
++    invoke-static {v3, v4}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
++    invoke-static {v3, p1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;)I
+     invoke-static {v1, p1}, Landroid/text/TextUtils;->equals(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z
+ 
+     move-result p1

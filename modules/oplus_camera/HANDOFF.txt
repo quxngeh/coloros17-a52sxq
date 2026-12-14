@@ -1,0 +1,238 @@
+OplusCamera on Galaxy A52s 5G • Engineering handoff • 2026-12-14
+================================================================
+
+Start here
+----------
+The user confirmed moving main-camera preview. We saved and decoded one
+1920 × 1080 H.264/AAC video on live5. On live12 a real 4624 × 3468 YUV
+still reached a JPEG callback, but the app did not publish the photo.
+This is a fragile PoC. Front capture, repeated saves and release operation
+are unverified. Keep Aperture as the working camera.
+
+The phone is back on the user's installed v0.1.0 KernelSU module. This
+base fixes SDK registration only. Opening its unmodified Camera can crash
+at FeatureManager again. The live fixes were deliberately unmounted after
+testing. No need to reflash or reboot to reproduce them. Do not confuse
+build.py or the original v0.1.0 ZIP with the live12 changes.
+
+The user prefers reversible live ADB tests and wants an update before
+every action. They approved testing Camera and Aperture and taking test
+shots in this session. Coordinate phone availability again on a later day.
+Do not accept statements or change privacy choices for them. Do not
+commit, push, flash or reboot without their approval. Keep SELinux
+Enforcing, stock Samsung vendor/ODM and all other cameras intact. Root
+is for testing only. A release must also work without KernelSU.
+
+Workspace and saved state
+-------------------------
+ROM root R = /Users/quxng/coloros17-a52sxq
+Module M = $R/modules/oplus_camera
+Donor D = /Users/quxng/mysticgsi/tmp/a52sxq_port/unpacked
+Local artifacts H = $R/out/oplus-camera-live12 (ignored by git)
+Scratch W = /private/tmp/campoc-a52s (temporary, may disappear)
+ADB serial during testing was RZCT310W9MW. Verify it before acting.
+KernelSU Next with Hybrid Mount 6.2.6, API 37, a52sxq, SM-A528B.
+The AIDL Samsung camera provider and vendor binaries are stock-derived.
+Build properties have been modified by the port. Do not infer HAL
+capability from ro.vendor.build.version.sdk alone.
+
+* M/live12.patch is a unified smali diff over the full original SDK JAR.
+  Nine files. Tested by rebuilding from a new decode. classes.dex SHA256
+  e439cd494eee684a81908abc87a6c88e5adac7cc3baab6a6b79d07139a2e3d9e
+* H/live12.jar is the exact last tested JAR. H/live5.jar is the earlier
+  video-tested version. H/config/ contains all four live config files.
+  H/SHA256SUMS validates the saved artifacts. H/Camera-inventory.txt
+  lists original ELF dependencies, vendor tags and early failure logs.
+* M/build.py, module.prop, customize.sh, action.sh, test_module.py and
+  TESTING.txt describe the v0.1.0 bootstrap. Its APK is the original
+  Oplus-signed 7.006.317. A re-signed test was rejected by PackageManager.
+  Leave the APK untouched. The full SDK alone provides CameraAdapterUtils.
+* No ROM builder integration or changes to Samsung partitions. Module
+  sources are uncommitted. Leave unrelated changes such as a52sxq_stock
+  alone. The root .gitignore excludes most Markdown, hence this TXT file.
+
+Evidence and progression (device time, UTC+7)
+---------------------------------------------
+1. The system exposes 0 main LEVEL_3, 1 front LIMITED, 2 wide LIMITED,
+   3 alternate front LIMITED, 54 probable macro LEVEL_3. An ordinary app
+   opened all five. getPhysicalCameraIds() was empty for all. Secure ID
+   4 is outside the public list. No Oplus vendor tags among 857. Camera
+   Unit enumerated 0 through 3 in this run. A mapping for 54 exists in
+   the patch but Camera Unit did not demonstrate access to it.
+2. Original data APK failed at CameraAdapterUtils. v0.1.0 registers
+   /product/framework/com.oplus.camera.unit.sdk.jar and loads the APK at
+   /product/app/OplusCamera/OplusCamera.apk. On 11:53:04 PID 7595 the
+   app instead failed at Objects.requireNonNull in ib.u0.f, FeatureManager
+   line 57. qa.l.a -> FeatureApi.getFeatureConfigure -> CameraConfigure
+   returns null when both feature config files are absent.
+3. Live1 supplied camera_unit_feature_config.protobuf. Donor SDK's own
+   schema decoded it as project 24821 with photo_mode and video_mode.
+   This reached the Statement of Use. Live2 also supplied camera_unit_config
+   and oplus_camera_config to satisfy the SDK config lookup. Keep the SDK
+   permission and signature checks intact. All configs are app-local.
+4. The next crash on pause was libCombineLutJni.so missing. Add the two
+   LUT libraries plus libOplusStringJNI.so to the app's arm64 directory
+   only. Live3 mapped the absent com.oplus.supported.cameraid.type to
+   SDK types 0/1/2/17 for IDs 0/1/2/54. Skip ID 3. Real main, front and
+   wide types then appeared. The media permission prompt lingered even
+   with READ_MEDIA_IMAGES and VIDEO granted. A force-stop/reopen fixed it.
+5. With no algo config the SDK defaulted to version 2 and mode 0. The
+   HAL delivered frames but on/i.smali onFrameAvailable rejected a null
+   SurfaceTexture every frame. Our JSON selects version 3, mode 0, empty
+   algorithm arrays. The app then drew frames and the user confirmed
+   preview. NoneApsImpl worker observed in ps. APS_MISS_FRAME and image
+   overflow logs can still occur. Do not copy the full donor APS stack.
+6. At 12:00:11 the app rejected a shutter decision, then vendor.camera.provider
+   received SIGPIPE, cameraserver reported EPIPE, CameraDevice error 4 and
+   CameraManager.u7 killed its own process. The provider restarted. A
+   second attempt reproduced decision rejection without a provider death.
+   Cause of SIGPIPE is unproven. Keep dumpsys output flowing to completion,
+   avoid piping on-device dumps to head. Aperture subsequently streamed
+   normally, 40 to 122 preview frames in the recovery check.
+7. A remembered commonVideo mode caused a rapid launch/exit loop under
+   donor operationMode 0x800b, session configuration failed with ENOSYS.
+   Force-stop Camera immediately if this recurs. Live5 uses regular
+   Android session type 0 for vendor modes >=0x8000, retaining ordinary
+   standard types. This also normalizes 0x8001 for photo. Main video
+   preview worked. One stop returned -1007. A later file (MediaStore
+   video ID 305) was 16,938,465 bytes, 7.467 s, H.264 ~30 fps and AAC.
+   ffprobe and full ffmpeg decode succeeded. Recheck with live12.
+8. CameraPreviewCallbackAdapter$PreviewResult$Builder supplies a single
+   YUV frame (35), actual numeric CaptureResult.getCameraId and converted
+   request mode. The SDK expects common where the request says photo_mode.
+   ApsDataConvert.getApsModeName supplies the mapping. Debug tag A52sCamera
+   prints observed and expected IDs then observed and expected modes.
+   NoneApsImpl.connect signals local readiness. ApsAdapterImpl.init
+   finishes the local path without waiting for proprietary APS modules.
+   Do not simply suppress ProducerImpl checks. The SDK checks readiness,
+   matching camera, mode, frame count and resources. Remaining debug code
+   in BaseMode and broad builder overrides should be narrowed before release.
+9. Live11 sent a real captureBurst request. Callback threw on the missing
+   com.oplus.sensor.timestamp in QComPlatformDiff.addPictureMetaToPreview.
+   Live12 points ApsCameraMetadataKey.KEY_OPLUS_SENSOR_TIMESTAMP to the
+   standard CaptureResult.SENSOR_TIMESTAMP (both Long).
+10. Live12 PID 8958, 12:11:28–29. Timestamp 1161719486309 matched the
+    thumbnail and still. ImageReader-4624x3468f23 produced one frame.
+    ConsumerImpl.pictureProcess reported format 35 and physicalId -1.
+    onHalPictureImageArrived -> Util.buildJpegImage -> onApsJpegArrived
+    logged orientation 90. CaptureProcessor.completeCapture success true
+    was followed by insert_media_fail and wait_thumbnail. MediaStore row
+    308 belonged to com.oplus.camera, is_pending=1, size NULL, width and
+    height -1. This is not a saved photograph. ID 305 and pending row 308
+    were left on the device. Do not delete unrelated media or publish a
+    placeholder. Temporary mounts and test files on the phone were removed.
+    Original SDK SHA256 was restored, app library count 39, Enforcing,
+    no active client. No root policy or permission changes were made.
+
+Next work in priority order
+---------------------------
+1. Reproduce live12 and save a filtered log from before launch through a
+   single shutter. Trace completion of one picture by timestamp and URI.
+   In the SDK inspect ConsumerImpl.onHalPictureImageArrived, onApsJpegArrived,
+   ConsumerImpl$InnerCameraPictureCallbackAdapter.onImageReceived,
+   common/util/Util.buildJpegImage and CameraImage. On the direct branch
+   buildJpegImage returns JPEG bytes with an image timestamp, a fixed 90
+   orientation, and onApsJpegArrived receives a null ApsResult. Verify
+   which fields survive handoff. Look at the app's db/c1*, qm/u$b,
+   ThumbnailCategory, ThumbnailProcessor and OCAM_Storage. Search for
+   wait_thumbnail, insert_media_fail, setThumbnailItem and mergeIdentity.
+   The thumbnail arrived before the JPEG. The log showed metadata
+   mergeIdentity=-1 and timestamp=-1 at that instant. Test whether the
+   expected metadata callback is missing. This is a hypothesis.
+2. Log just JPEG length, dimensions, timestamps, orientation, request IDs,
+   callback order and insertion/update errors. Prefer completing the
+   original save path by providing the missing identity/metadata. Do not
+   force is_pending=0 on an empty file, match by newest row, or grant
+   broad storage access. Verify a real, decodable, correctly oriented
+   full-size photo and repeated saves with no orphan/duplicate rows.
+3. Verify front preview, still and video. Test ordinary 1080p30 recording
+   with audio, stop, reopen and lens changes. Check preview stalls,
+   resource leaks, orientation, focus, and Gallery. Recheck Aperture and
+   other Camera2 clients. No claim of reliability until repeated tests.
+4. Collect remaining AVCs in Enforcing. Observed opluscamera_app reads
+   of vendor_system_prop and qemu_hw_prop, oplusoiface service lookup,
+   and attempted writes under /data/vendor. Avoid unsupported calls.
+   Never add blanket SELinux rules. Samsung HAL had separate denials.
+5. Only after validation fold into a versioned optional module. Move
+   live config under a read-only product directory and adjust ApsUtils
+   to match. The current app-private path is for live tests only. No
+   donor HAL, sepolicy weakening, app re-signing or replacement of Aperture.
+
+Rebuild and live-test notes
+---------------------------
+These commands are for the next authorized test, not actions pending now.
+Use the module already mounted on the phone. Never overlay a different base.
+Run from the ROM root in a shell with the Android tools in PATH.
+
+  R=/Users/quxng/coloros17-a52sxq
+  M=$R/modules/oplus_camera
+  H=$R/out/oplus-camera-live12
+  D=/Users/quxng/mysticgsi/tmp/a52sxq_port/unpacked
+  export JAVA_HOME=/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home
+  (cd "$H" && shasum -a 256 -c SHA256SUMS)
+  T=$(mktemp -d)
+  apktool d -r "$D/my_product/product_overlay/framework/com.oplus.camera.unit.sdk.jar" -o "$T/sdk"
+  (cd "$T/sdk" && patch -p1 < "$M/live12.patch")
+  apktool b "$T/sdk" -o "$T/next.jar"
+  unzip -p "$T/next.jar" classes.dex | shasum -a 256
+
+Apktool 3.0.3 and OpenJDK 25 were used. The original three config files
+can be extracted with dump.erofs --cat --path=/etc/camera/config/NAME
+from donor odm.img obtained via payload-dumper-go -p odm on the PKX110
+OTA. The fourth file is our plain JSON, not donor APS binary data.
+
+  {"aps_version":3,"aps_mode":0,"aps_capture_configs":[],"aps_preview_configs":[]}
+
+Check adb devices, pm path com.oplus.camera, pm list libraries, getenforce,
+the current /proc/1/mountinfo, and the baseline JAR before mounting.
+Baseline SHA256 4834066c0cb3454e7949a0ceff3de529291396be9bd6bcf61e6f939dbc0637c2
+Use a fresh staging directory, stop on failure and unwind partial mounts.
+Do not reuse an existing app test directory or overwrite the module files.
+Example for interactive use with the single verified A52s attached:
+
+  adb shell am force-stop com.oplus.camera
+  adb shell mkdir /data/local/tmp/a52cam-next
+  adb push "$H/live12.jar" /data/local/tmp/a52cam-next/sdk.jar
+  adb push "$H/config" /data/local/tmp/a52cam-next/config
+  adb shell
+  su -M
+  set -e
+  S=/data/local/tmp/a52cam-next
+  F=/data/user/0/com.oplus.camera/files
+  X=$F/a52cam-live
+  J=/product/framework/com.oplus.camera.unit.sdk.jar
+  L=/product/app/OplusCamera/lib/arm64
+  test ! -e "$X"
+  mkdir -p "$X/etc/camera/config"
+  cp "$S"/config/* "$X/etc/camera/config/"
+  chown -R "$(stat -c %u:%g "$F")" "$X"
+  restorecon -R "$X"
+  mkdir "$S/libs"
+  cp "$L"/*.so "$S/libs/"
+  cp /my_product/lib64/libCombineLut.so /my_product/lib64/libCombineLutJni.so /my_product/lib64/libOplusStringJNI.so "$S/libs/"
+  chown -R 0:0 "$S/libs" "$S/sdk.jar"
+  chmod 755 "$S/libs"
+  chmod 644 "$S/libs"/*.so "$S/sdk.jar"
+  chcon -R u:object_r:system_file:s0 "$S/libs" "$S/sdk.jar"
+  mount --bind "$S/libs" "$L"
+  mount --bind "$S/sdk.jar" "$J"
+  sha256sum "$J"
+
+From another terminal use adb shell am start -W -n com.oplus.camera/.Camera.
+For iterations push a NEW filename, force-stop Camera, label the new JAR
+as above, unmount only the previous test JAR and bind the replacement.
+Do not edit an already mapped dex. Watch for repeated launches and stop
+the app immediately if it loops. Do not clear global logs or app data.
+
+Rollback in the same root shell after force-stopping Camera. Check that
+each mount is from your staging path in /proc/1/mountinfo before umount.
+Skip a mount that did not succeed. Confirm original hash and 39 libs.
+
+  umount "$J"
+  umount "$L"
+  sha256sum "$J"
+  ls "$L" | wc -l
+  getenforce
+
+Remove only the staging directory and test config tree you created after
+verifying unmount. Check Aperture and dumpsys media.camera again.
