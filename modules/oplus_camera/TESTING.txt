@@ -1,0 +1,47 @@
+A52s OplusCamera PoC v0.1.0
+===========================
+
+Build from the coloros17-a52sxq repository root with Python 3.
+
+  python3 modules/oplus_camera/build.py
+
+The default input is ../mysticgsi/tmp/a52sxq_port/unpacked. Override it with
+--donor PATH. The builder checks the exact PKX110 input hashes, keeps the
+signed APK intact, and writes the module to out/. Keep donor files local.
+
+Scope
+-----
+This module adds a regular product app and registers the full Camera Unit
+SDK requested by the signed camera. The full JAR contains CameraAdapterUtils,
+Camera2Impl and NoneApsImpl. The donor adapter JAR has overlapping classes
+and a separate library name which this APK does not request. No donor ODM
+profile is mounted. The SDK initializes APS mode to zero, but runtime
+configuration can override that value. Confirm the actual path on device.
+
+No camera HAL, permission allowlist, policy, system property, default app or
+boot script changes are included. Android may offer a camera chooser.
+An earlier data install hit a vendor_system_prop read denial. Check for it
+again. Do not ship this module as part of a release until tests pass.
+
+Manual test when ready
+----------------------
+1. Use KernelSU Next Manager with product mounts enabled (Hybrid Mount on
+   the reference phone). Install the ZIP and reboot. Keep Aperture installed.
+2. Run the module's Action. Confirm the exact /product APK path and the
+   com.oplus.camera.unit.sdk entry. Check that the JAR appears in the
+   camera package's resolved usesLibraryFiles when available. A global SDK
+   registration alone does not establish that the app can load its classes.
+3. Launch explicitly to avoid confusing the two Camera icons.
+   adb shell am start -W -n com.oplus.camera/.Camera
+   Grant camera and microphone through Android as needed. Run Action again
+   if startup fails. Its recent log excerpts may include earlier attempts.
+4. For both main and front, verify a moving preview, ten saved JPEGs and
+   two 60-second 1080p30 clips with audio. Check playback, orientation,
+   thumbnails, lens switching, background/resume and a cold relaunch.
+   Test ultrawide and macro separately if available. Retest Aperture and
+   an installed third-party Camera2 app. Check for camera service errors,
+   crashes and SELinux denials. Stop on regressions.
+5. Disable or remove a52sxq_oplus_camera in KernelSU Manager and reboot
+   to remove the overlay. No separate /data APK is installed by the module.
+   If Android cannot finish booting, use KernelSU safe mode to disable
+   modules before restarting. Confirm Aperture still opens afterward.

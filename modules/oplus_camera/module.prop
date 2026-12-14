@@ -1,0 +1,6 @@
+id=a52sxq_oplus_camera
+name=A52s OplusCamera PoC
+version=v0.1.0
+versionCode=1
+author=quxng
+description=ColorOS 17 a52sxq only. Adds the signed Camera and Camera Unit SDK alongside Aperture. Preview and capture unverified. Run Action after reboot and again after testing.
