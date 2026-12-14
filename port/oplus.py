@@ -8364,6 +8364,41 @@ def _install_a52sxq_dolby_c2(ctx: PatchContext) -> None:
         fsops.copy_file(source, target)
         os.chmod(target, 0o644)
 
+    # libstagefright_foundation.so is 28+1 bytes of DT_NEEDED/SONAME string
+    # but does not exist outside the media apex; a same-length alias library
+    # (libstagefright_foundatn14.so) with the vendor flavour's real content
+    # keeps the dynamic loader happy without touching the apex namespace.
+    vendor_lib = os.path.join(lib_dir, "libstagefright_foundation_vendor.so")
+    with open(vendor_lib, "rb") as f:
+        vendor_data = f.read()
+    soname_old = b"libstagefright_foundation_vendor.so\x00"
+    soname_new = b"libstagefright_foundatn14.so" + b"\x00" * 8
+    assert len(soname_old) == len(soname_new) == 36
+    if soname_old in vendor_data:
+        vendor_data = vendor_data.replace(soname_old, soname_new)
+        with open(vendor_lib, "wb") as f:
+            f.write(vendor_data)
+        alias = os.path.join(lib_dir, "libstagefright_foundatn14.so")
+        with open(alias, "wb") as f:
+            f.write(vendor_data)
+        os.chmod(alias, 0o644)
+
+    needed_old = b"libstagefright_foundation.so\x00"
+    needed_new = b"libstagefright_foundatn14.so\x00"
+    assert len(needed_old) == len(needed_new) == 29
+    for name in (
+        "libcodec2_soft_common.so",
+        "libcodec2_soft_eac3dec.so",
+        "libcodec2_soft_ac4dec.so",
+    ):
+        target = os.path.join(lib_dir, name)
+        with open(target, "rb") as f:
+            data = f.read()
+        if needed_old in data:
+            data = data.replace(needed_old, needed_new)
+            with open(target, "wb") as f:
+                f.write(data)
+
     rc_target = os.path.join(
         system_ext, "etc", "init", "a52sxq_dolby_c2.rc"
     )
@@ -8402,6 +8437,139 @@ def _install_a52sxq_dolby_c2(ctx: PatchContext) -> None:
     os.chmod(codecs_target, 0o644)
 
     ctx.log("Installed a52sxq Dolby Codec2 service (IComponentStore/dolby)")
+
+
+_A52DAX_PRIVAPP_XML = (
+    b"<permissions>\n"
+    b'    <privapp-permissions package="io.github.quxng.a52dax">\n'
+    b'        <permission name="android.permission.MODIFY_AUDIO_ROUTING"/>\n'
+    b"    </privapp-permissions>\n"
+    b"</permissions>\n"
+)
+
+_A52DAX_FEATURES_XML = (
+    b"<oplus-config>\n"
+    b'    <oplus-feature name="oplus.software.audio.dolby_support"/>\n'
+    b'    <oplus-feature name="oplus.software.audio.audioeffect_support"/>\n'
+    b"</oplus-config>\n"
+)
+
+_A52DAX_SYSCONFIG_XML = (
+    b"<config>\n"
+    b'    <allow-in-power-save package="io.github.quxng.a52dax"/>\n'
+    b'    <hidden-api-whitelisted-app package="io.github.quxng.a52dax"/>\n'
+    b"</config>\n"
+)
+
+_A52DAX_AUDIO_EFFECTS_SHA256 = (
+    "7dc84485903fb675a8713eef62908dda0d6804de2a220902456a5ad1374176fc"
+)
+_A52DAX_DAP_UUID = "6ab06da4-c516-4611-8166-452799218539"
+
+
+def _a52sxq_dax_audio_effects_overlay(source: bytes) -> bytes:
+    import hashlib
+    import xml.etree.ElementTree as ET
+
+    if hashlib.sha256(source).hexdigest() != _A52DAX_AUDIO_EFFECTS_SHA256:
+        raise ValueError("unexpected vendor audio_effects.xml contents")
+    edits = [
+        (
+            b"    </libraries>",
+            b'        <library name="a52_dap" path="libswdap.so"/>\n',
+        ),
+        (
+            b"    </effects>",
+            b'        <effect name="a52_dap" library="a52_dap"'
+            b' uuid="' + _A52DAX_DAP_UUID.encode() + b'"/>\n',
+        ),
+    ]
+    for mark, extra in edits:
+        if source.count(mark) != 1:
+            raise ValueError("ambiguous audio_effects.xml layout")
+        source = source.replace(mark, extra + mark)
+    tree = ET.fromstring(source)
+    if tree.find(
+        "{*}effects/{*}effect[@uuid='" + _A52DAX_DAP_UUID + "']"
+    ) is None:
+        raise ValueError("DAX effect registration missing after patch")
+    return source
+
+
+def _install_a52sxq_dolby(ctx: PatchContext) -> None:
+    """Install the full Dolby Atmos stack into the ROM: the A52Dax DAX/EQ
+    bridge app with its permissions/features/sysconfig, and the patched
+    vendor audio_effects.xml (a52_dap/libswdap) staged in system so the
+    a52sxq init script can bind-mount it over /vendor/etc."""
+    system_root = ctx.system_root()
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    apk_src = os.path.join(repo_root, "modules", "dolby", "bridge", "A52Dax.apk")
+    vendor_img = os.path.join(repo_root, "a52sxq_stock", "bundle", "vendor.img")
+    missing = [p for p in (apk_src, vendor_img) if not os.path.isfile(p)]
+    if missing:
+        ctx.log(
+            "Skipping a52sxq Dolby Atmos install; missing: "
+            + ", ".join(os.path.basename(p) for p in missing)
+        )
+        return
+
+    apk_target = os.path.join(system_root, "priv-app", "A52Dax", "A52Dax.apk")
+    os.makedirs(os.path.dirname(apk_target), exist_ok=True)
+    fsops.copy_file(apk_src, apk_target)
+    os.chmod(apk_target, 0o644)
+
+    perm_target = os.path.join(
+        system_root, "etc", "permissions", "privapp-permissions-a52dax.xml"
+    )
+    os.makedirs(os.path.dirname(perm_target), exist_ok=True)
+    with open(perm_target, "wb") as f:
+        f.write(_A52DAX_PRIVAPP_XML)
+    os.chmod(perm_target, 0o644)
+
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if system_ext:
+        feat_target = os.path.join(
+            system_ext, "etc", "permissions", "oplus.system.features_a52dax.xml"
+        )
+        os.makedirs(os.path.dirname(feat_target), exist_ok=True)
+        with open(feat_target, "wb") as f:
+            f.write(_A52DAX_FEATURES_XML)
+        os.chmod(feat_target, 0o644)
+
+    sysconfig_target = os.path.join(system_root, "etc", "sysconfig", "a52dax.xml")
+    os.makedirs(os.path.dirname(sysconfig_target), exist_ok=True)
+    with open(sysconfig_target, "wb") as f:
+        f.write(_A52DAX_SYSCONFIG_XML)
+    os.chmod(sysconfig_target, 0o644)
+
+    import io as _io
+
+    from port.fs.ext4 import Ext4Filesystem
+
+    with Ext4Filesystem(vendor_img) as fs:
+        buf = _io.BytesIO()
+        fs.write_file(fs.lookup("etc/audio_effects.xml"), buf)
+    patched = _a52sxq_dax_audio_effects_overlay(buf.getvalue())
+    effects_target = os.path.join(system_root, "etc", "a52sxq", "audio_effects.xml")
+    os.makedirs(os.path.dirname(effects_target), exist_ok=True)
+    with open(effects_target, "wb") as f:
+        f.write(patched)
+    os.chmod(effects_target, 0o644)
+
+    fc_path = os.path.join(system_root, "etc", "selinux", "plat_file_contexts")
+    if os.path.isfile(fc_path):
+        fc_line = (
+            "/(system/)?etc/a52sxq/audio_effects\\.xml "
+            "u:object_r:vendor_configs_file:s0"
+        )
+        existing = open(fc_path).read()
+        if "audio_effects\\.xml" not in existing:
+            with open(fc_path, "a") as f:
+                if existing and not existing.endswith("\n"):
+                    f.write("\n")
+                f.write(fc_line + "\n")
+
+    ctx.log("Installed a52sxq Dolby Atmos (A52Dax + audio_effects overlay)")
 
 
 def _extract_apk_v2_cert_hex(apk_path: str) -> str | None:

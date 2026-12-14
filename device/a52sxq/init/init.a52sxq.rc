@@ -5,6 +5,7 @@ on post-fs-data && property:ro.product.vendor.device=a52sxq
     mount none /system/lib64/libnetd_updatable_a52sxq.so /apex/com.android.tethering/lib64/libnetd_updatable.so bind
     mount none /system/lib64/libservice-connectivity_a52sxq.so /apex/com.android.tethering/lib64/libservice-connectivity.so bind
     mount none /system/etc/a52sxq/display_id_4630947232161729154.xml /vendor/etc/displayconfig/display_id_4630947232161729154.xml bind
+    mount none /system/etc/a52sxq/audio_effects.xml /vendor/etc/audio_effects.xml bind
     mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
     mount none /system/etc/a52sxq/sec_touchscreen.kl /vendor/usr/keylayout/sec_touchscreen.kl bind
     # Override /vendor/build.prop defaults before zygote & SurfaceFlinger start,

@@ -5771,11 +5771,15 @@ def _dolby_c2_fake_repo(tmp_path):
         "libcodec2_soft_eac3dec.so",
         "libcodec2_soft_ac4dec.so",
         "libcodec2_soft_common.so",
-        "libdeccfg.so",
-        "libprofileparamstorage.so",
-        "libstagefright_foundation_vendor.so",
     ):
+        (stock / "lib64" / name).write_bytes(
+            b"lib\x00libstagefright_foundation.so\x00tail"
+        )
+    for name in ("libdeccfg.so", "libprofileparamstorage.so"):
         (stock / "lib64" / name).write_bytes(b"lib")
+    (stock / "lib64" / "libstagefright_foundation_vendor.so").write_bytes(
+        b"lib\x00libstagefright_foundation_vendor.so\x00tail"
+    )
     (stock / "apex17").mkdir()
     for name in (
         "libcodec2_hidl@1.0.so",
@@ -5824,9 +5828,23 @@ def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
         system_ext / "bin" / "a52sxq-dolby-c2-service"
     ).stat().st_mode & 0o777 == 0o755
     lib_dir = system_ext / "lib64" / "dolby_c2"
-    assert len(list(lib_dir.iterdir())) == 10
+    assert len(list(lib_dir.iterdir())) == 11
     for lib in lib_dir.iterdir():
         assert lib.stat().st_mode & 0o777 == 0o644
+
+    alias = (lib_dir / "libstagefright_foundatn14.so").read_bytes()
+    assert b"libstagefright_foundatn14.so\x00" in alias
+    assert b"libstagefright_foundation_vendor.so\x00" not in alias
+    vendor = (lib_dir / "libstagefright_foundation_vendor.so").read_bytes()
+    assert vendor == alias
+    for name in (
+        "libcodec2_soft_common.so",
+        "libcodec2_soft_eac3dec.so",
+        "libcodec2_soft_ac4dec.so",
+    ):
+        data = (lib_dir / name).read_bytes()
+        assert b"libstagefright_foundatn14.so\x00" in data
+        assert b"libstagefright_foundation.so\x00" not in data
 
     rc = (system_ext / "etc" / "init" / "a52sxq_dolby_c2.rc").read_text()
     assert rc == (
@@ -5861,6 +5879,125 @@ def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
     text = (system_image / "system" / "etc" / "media_codecs_c2.xml").read_text()
     assert "audio/eac3-joc" in text and "audio/ac4" in text
 
+
+
+def _write_fake_vendor_img(tmp_path):
+    """Build a minimal ext4 vendor.img holding the real stock
+    etc/audio_effects.xml, using the repo prebuilt mke2fs/e2fsdroid."""
+    import subprocess
+
+    data = (Path(__file__).resolve().parent / "data" / "vendor_audio_effects.xml").read_bytes()
+    tree = tmp_path / "vendor_tree"
+    (tree / "etc").mkdir(parents=True)
+    (tree / "etc" / "audio_effects.xml").write_bytes(data)
+    repo = Path(__file__).resolve().parents[1]
+    bindir = repo / "prebuilts" / "bin" / "Darwin" / "arm64"
+    if not (bindir / "mke2fs").is_file():
+        bindir = repo / "prebuilts" / "bin" / "Linux" / "x86_64"
+    if not (bindir / "mke2fs").is_file():
+        pytest.skip("mke2fs prebuilt not available")
+    img = tmp_path / "a52sxq_stock" / "bundle" / "vendor.img"
+    img.parent.mkdir(parents=True)
+    with open(img, "wb") as f:
+        f.truncate(8 * 1024 * 1024)
+    env = dict(os.environ, E2FSPROGS_FAKE_TIME="1230768000")
+    subprocess.run(
+        [str(bindir / "mke2fs"), "-q", "-t", "ext4", "-b", "4096",
+         "-O", "^has_journal", str(img), "8M"],
+        check=True, env=env,
+    )
+    subprocess.run(
+        [str(bindir / "e2fsdroid"), "-e", "-T", "1230768000",
+         "-f", str(tree), "-a", "/", str(img)],
+        check=True, env=env,
+    )
+    return img
+
+
+def test_install_a52sxq_dolby(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    from port import oplus
+
+    _write_fake_vendor_img(tmp_path)
+    bridge = tmp_path / "modules" / "dolby" / "bridge"
+    bridge.mkdir(parents=True)
+    (bridge / "A52Dax.apk").write_bytes(b"apk-bytes")
+    monkeypatch.setattr(
+        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    )
+
+    system_image = tmp_path / "system_image"
+    (system_image / "system" / "etc" / "selinux").mkdir(parents=True)
+    (system_image / "system" / "etc" / "selinux" / "plat_file_contexts").write_text(
+        "/system/etc/a52sxq/audio_effects_nomatch\\.xml u:object_r:system_file:s0\n"
+    )
+    system_ext = tmp_path / "system_ext"
+    system_ext.mkdir()
+    ctx = PatchContext(
+        partition_dirs={
+            "system": str(system_image),
+            "system_ext": str(system_ext),
+        },
+        image_files={},
+        log=lambda m: None,
+    )
+
+    oplus._install_a52sxq_dolby(ctx)
+    oplus._install_a52sxq_dolby(ctx)  # idempotent file_contexts append
+
+    sysroot = system_image / "system"
+    apk = sysroot / "priv-app" / "A52Dax" / "A52Dax.apk"
+    assert apk.read_bytes() == b"apk-bytes"
+    assert apk.stat().st_mode & 0o777 == 0o644
+
+    perm = (sysroot / "etc" / "permissions" / "privapp-permissions-a52dax.xml").read_text()
+    assert "io.github.quxng.a52dax" in perm
+    assert "MODIFY_AUDIO_ROUTING" in perm
+    ET.fromstring(perm)
+
+    feat = (system_ext / "etc" / "permissions" / "oplus.system.features_a52dax.xml").read_text()
+    assert "oplus.software.audio.dolby_support" in feat
+    assert "oplus.software.audio.audioeffect_support" in feat
+    ET.fromstring(feat)
+
+    sysconf = (sysroot / "etc" / "sysconfig" / "a52dax.xml").read_text()
+    assert "allow-in-power-save" in sysconf
+    assert "hidden-api-whitelisted-app" in sysconf
+    ET.fromstring(sysconf)
+
+    effects = (sysroot / "etc" / "a52sxq" / "audio_effects.xml").read_bytes()
+    tree = ET.fromstring(effects)
+    assert tree.find(
+        "{*}effects/{*}effect[@uuid='6ab06da4-c516-4611-8166-452799218539']"
+    ) is not None
+    assert b'<library name="a52_dap" path="libswdap.so"/>' in effects
+    stock = (Path(__file__).resolve().parent / "data" / "vendor_audio_effects.xml").read_bytes()
+    assert len(effects) > len(stock)
+
+    fc = (sysroot / "etc" / "selinux" / "plat_file_contexts").read_text()
+    line = "/(system/)?etc/a52sxq/audio_effects\\.xml u:object_r:vendor_configs_file:s0"
+    assert fc.count(line) == 1  # idempotent single append
+    assert fc.count("audio_effects") == 2  # ours + the nomatch fixture line
+
+
+def test_install_a52sxq_dolby_missing_sources(tmp_path, monkeypatch):
+    from port import oplus
+
+    monkeypatch.setattr(
+        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    )
+    system_image = tmp_path / "system_image"
+    (system_image / "system").mkdir(parents=True)
+    logs = []
+    ctx = PatchContext(
+        partition_dirs={"system": str(system_image)},
+        image_files={},
+        log=logs.append,
+    )
+    oplus._install_a52sxq_dolby(ctx)
+    assert not (system_image / "system" / "priv-app").exists()
+    assert any("Skipping a52sxq Dolby Atmos" in m for m in logs)
 
 def test_install_a52sxq_dolby_c2_missing_source(tmp_path, monkeypatch):
     from port import oplus

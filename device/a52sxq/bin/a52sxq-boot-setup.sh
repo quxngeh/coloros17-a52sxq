@@ -88,6 +88,16 @@ pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.ReceiveSu
 pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.SharingTileService 2>/dev/null || true
 pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.main.MainActivity 2>/dev/null || true
 pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.main.SettingsMainActivity 2>/dev/null || true
+# Native Dolby QS tile: the ColorOS Settings tile service can end up
+# disabled by user/system state carried in /data across flashes; restore the
+# default state so the tile is available without any module Action script.
+dax_tile=com.android.settings/com.oplus.partners.dolby.DolbyTileService
+if ! cmd package query-services --user 0 --brief -a android.service.quicksettings.action.QS_TILE -p com.android.settings 2>/dev/null | grep -Fq "$dax_tile"; then
+    if cmd package query-services --user 0 --brief --query-flags 512 -a android.service.quicksettings.action.QS_TILE -p com.android.settings 2>/dev/null | grep -Fq "$dax_tile"; then
+        pm default-state --user 0 "$dax_tile" 2>/dev/null || true
+    fi
+fi
+
 cur_tiles="$(/system/bin/settings get secure oplus_sysui_qs_tiles 2>/dev/null || echo "")"
 case "$cur_tiles" in
     ""|"null"|*SharingTileService*) ;;
