@@ -1,7 +1,13 @@
 """Xiaomi HyperOS/MIUI vendor support for the direct a52sxq port."""
 
+import glob
 import os
 import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import zipfile
 
 from port.core import fsops
 from port.core.context import PatchContext
@@ -87,11 +93,264 @@ def patch(ctx: PatchContext, *, device_features_dir: str | None = None) -> None:
                 )
         ctx.log("Merged mi_ext into system/product")
 
+    split_permissions = os.path.join(
+        product, "etc", "permissions", "split-permissions-google.xml"
+    )
+    if os.path.isfile(split_permissions):
+        os.remove(split_permissions)
+        ctx.log("Removed split-permissions-google.xml")
+
+    _patch_lyra_sdk_multiarch(ctx)
+    _ensure_device_features_xml(ctx)
+    _rewrite_merged_system_ext_file_contexts(ctx)
+
     if os.path.exists(os.path.join(product, "priv-app", "MiLauncherGlobal")):
         fsops.append_text(
             os.path.join(system, "build.prop"),
             "\nro.miui.product.home=com.mi.android.globallauncher",
         )
+
+
+def _rewrite_merged_system_ext_file_contexts(ctx: PatchContext) -> None:
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not system_ext:
+        return
+    path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_file_contexts"
+    )
+    if not os.path.isfile(path) or os.path.islink(path):
+        return
+    with open(path, encoding="utf-8", errors="surrogateescape") as stream:
+        lines = stream.readlines()
+    rewritten = []
+    count = 0
+    for line in lines:
+        if line.startswith("/system_ext/"):
+            line = "/(system_ext|system/system_ext)/" + line[len("/system_ext/") :]
+            count += 1
+        rewritten.append(line)
+    if count:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as stream:
+            stream.writelines(rewritten)
+        ctx.log(f"Rewrote {count} merged system_ext file contexts")
+
+
+def _ensure_device_features_xml(ctx: PatchContext) -> None:
+    product = ctx.partition_dirs.get("product")
+    if not product:
+        return
+    features_dir = os.path.join(product, "etc", "device_features")
+    target = os.path.join(features_dir, "a52sxq.xml")
+    if not os.path.isdir(features_dir) or os.path.exists(target):
+        return
+    donors = sorted(
+        path
+        for path in glob.glob(os.path.join(features_dir, "*.xml"))
+        if os.path.isfile(path) and os.path.basename(path) != "a52sxq.xml"
+    )
+    if not donors:
+        return
+    source = donors[0]
+    with open(source, "rb") as stream:
+        data = stream.read()
+    data = data.replace(
+        b'<integer name="defaultFps">60</integer>',
+        b'<integer name="defaultFps">120</integer>',
+        1,
+    )
+    with open(target, "wb") as stream:
+        stream.write(data)
+    os.chmod(target, 0o644)
+    ctx.log(
+        f"Created device_features/a52sxq.xml from {os.path.basename(source)}"
+    )
+
+
+def _find_sdk_tool(name: str) -> str:
+    path = shutil.which(name)
+    if path:
+        return path
+    roots = []
+    for env in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        value = os.environ.get(env)
+        if value:
+            roots.append(os.path.join(value, "build-tools"))
+    roots.extend(
+        [
+            os.path.expanduser("~/Library/Android/sdk/build-tools"),
+            os.path.expanduser("~/Android/Sdk/build-tools"),
+        ]
+    )
+    candidates = []
+    for root in roots:
+        candidates.extend(
+            path
+            for path in glob.glob(os.path.join(root, "*", name))
+            if os.path.isfile(path) and os.access(path, os.X_OK)
+        )
+    if candidates:
+        return sorted(candidates, reverse=True)[0]
+    raise RuntimeError(f"{name} not found in PATH or Android SDK build-tools")
+
+
+def _valid_arm32_elf(path: str) -> bool:
+    try:
+        with open(path, "rb") as stream:
+            header = stream.read(20)
+    except OSError:
+        return False
+    return (
+        len(header) == 20
+        and header[:4] == b"\x7fELF"
+        and header[4] == 1
+        and header[5] == 1
+        and struct.unpack_from("<H", header, 18)[0] == 40
+    )
+
+
+def _select_arm32_stub(system_lib: str) -> str | None:
+    candidates = []
+    try:
+        entries = list(os.scandir(system_lib))
+    except OSError:
+        return None
+    for entry in entries:
+        if (
+            entry.name.endswith(".so")
+            and entry.is_file(follow_symlinks=False)
+            and not entry.is_symlink()
+            and _valid_arm32_elf(entry.path)
+        ):
+            candidates.append((entry.stat(follow_symlinks=False).st_size, entry.path))
+    return min(candidates)[1] if candidates else None
+
+
+def _write_lyra_multiarch_apk(
+    source_apk: str, output_apk: str, stub_lib: str
+) -> None:
+    arm64_lib = "lib/arm64-v8a/libmicontinuity_sdk.so"
+    armv7_lib = "lib/armeabi-v7a/libmicontinuity_sdk.so"
+    with zipfile.ZipFile(source_apk) as zin, zipfile.ZipFile(output_apk, "w") as zout:
+        arm64_info = zin.getinfo(arm64_lib)
+        for info in zin.infolist():
+            if info.filename.startswith("META-INF/"):
+                continue
+            replacement = zipfile.ZipInfo(info.filename, info.date_time)
+            replacement.compress_type = (
+                zipfile.ZIP_STORED
+                if info.filename.endswith((".so", ".arsc"))
+                else info.compress_type
+            )
+            replacement.comment = info.comment
+            replacement.extra = info.extra
+            replacement.internal_attr = info.internal_attr
+            replacement.external_attr = info.external_attr
+            replacement.create_system = info.create_system
+            zout.writestr(replacement, zin.read(info))
+        replacement = zipfile.ZipInfo(armv7_lib, arm64_info.date_time)
+        replacement.compress_type = zipfile.ZIP_STORED
+        replacement.external_attr = arm64_info.external_attr
+        replacement.create_system = arm64_info.create_system
+        with open(stub_lib, "rb") as stream:
+            zout.writestr(replacement, stream.read())
+
+
+def _run_build_tool(command: list[str]) -> None:
+    subprocess.run(
+        command,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _sign_apk_with_ephemeral_key(apk: str, work_dir: str) -> None:
+    keytool = shutil.which("keytool")
+    if not keytool:
+        raise RuntimeError("keytool not found in PATH")
+    apksigner = _find_sdk_tool("apksigner")
+    keystore = os.path.join(work_dir, "lyra-sdk.p12")
+    password = "android"
+    _run_build_tool(
+        [
+            keytool,
+            "-genkeypair",
+            "-alias",
+            "lyra-sdk",
+            "-keyalg",
+            "RSA",
+            "-keysize",
+            "2048",
+            "-validity",
+            "3650",
+            "-storetype",
+            "PKCS12",
+            "-keystore",
+            keystore,
+            "-storepass",
+            password,
+            "-keypass",
+            password,
+            "-dname",
+            "CN=Android",
+        ]
+    )
+    _run_build_tool(
+        [
+            apksigner,
+            "sign",
+            "--ks",
+            keystore,
+            "--ks-pass",
+            f"pass:{password}",
+            "--key-pass",
+            f"pass:{password}",
+            apk,
+        ]
+    )
+
+
+def _patch_lyra_sdk_multiarch(ctx: PatchContext) -> None:
+    product = ctx.partition_dirs.get("product")
+    if not product:
+        return
+    apk = os.path.join(product, "app", "LyraSdkSpp", "LyraSdkSpp.apk")
+    if not os.path.isfile(apk) or os.path.islink(apk):
+        return
+    arm64_lib = "lib/arm64-v8a/libmicontinuity_sdk.so"
+    armv7_lib = "lib/armeabi-v7a/libmicontinuity_sdk.so"
+    try:
+        with zipfile.ZipFile(apk) as archive:
+            names = set(archive.namelist())
+    except zipfile.BadZipFile:
+        ctx.log("WARNING: LyraSdkSpp.apk is not a valid zip; left unchanged")
+        return
+    if arm64_lib not in names or armv7_lib in names:
+        return
+
+    system_lib = os.path.join(ctx.system_root(), "lib")
+    stub = _select_arm32_stub(system_lib)
+    if stub is None:
+        ctx.log("WARNING: no 32-bit ARM shared library stub found for LyraSdkSpp")
+        return
+
+    zipalign = _find_sdk_tool("zipalign")
+    with tempfile.TemporaryDirectory(prefix="lyra-sdk-") as work_dir:
+        unsigned = os.path.join(work_dir, "unsigned.apk")
+        aligned = os.path.join(work_dir, "aligned.apk")
+        _write_lyra_multiarch_apk(apk, unsigned, stub)
+        _run_build_tool([zipalign, "-f", "-p", "4", unsigned, aligned])
+        _sign_apk_with_ephemeral_key(aligned, work_dir)
+        os.replace(aligned, apk)
+    os.chmod(apk, 0o644)
+
+    oat = os.path.join(product, "app", "LyraSdkSpp", "oat")
+    if os.path.exists(oat):
+        fsops.rmrf(oat)
+    ctx.log(
+        "Patched LyraSdkSpp multiarch support using "
+        f"{os.path.basename(stub)} as armv7 stub"
+    )
 
 
 def _edit_hysteresis(out_dir: str) -> bool:
@@ -134,6 +393,8 @@ def patch_frameworks(ctx: PatchContext) -> None:
 
     if not ctx.is_android_version(17):
         return
+    _patch_zygote_system_ext_allowlist(ctx)
+
     framework_dir = os.path.join(ctx.system_root(), "framework")
     services_jar = os.path.join(framework_dir, "services.jar")
     if not os.path.isfile(services_jar):
@@ -149,27 +410,180 @@ def patch_frameworks(ctx: PatchContext) -> None:
         fsops.rmrf(os.path.join(framework_dir, "services.jar.fsv_meta"))
 
 
-def _copy_hyperos_assets(assets_dir: str, system_ext: str, log) -> None:
-    source_root = os.path.join(assets_dir, "system_ext")
-    if not os.path.isdir(source_root):
-        return
-    copied = 0
-    for dirpath, dirnames, filenames in os.walk(source_root):
-        rel_dir = os.path.relpath(dirpath, source_root)
-        target_dir = os.path.normpath(os.path.join(system_ext, rel_dir))
-        os.makedirs(target_dir, exist_ok=True)
-        os.chmod(target_dir, 0o755)
-        for dirname in dirnames:
-            os.makedirs(os.path.join(target_dir, dirname), exist_ok=True)
-            os.chmod(os.path.join(target_dir, dirname), 0o755)
-        for filename in filenames:
-            source = os.path.join(dirpath, filename)
-            target = os.path.join(target_dir, filename)
-            fsops.copy_file(source, target)
-            os.chmod(target, 0o644)
-            copied += 1
-    if copied:
-        log(f"Installed HyperOS system_ext assets ({copied} files)")
+_ZYGOTE_OLD_SYSTEM_EXT_JAR = b"/system_ext/framework/\x00"
+_ZYGOTE_MERGED_SYSTEM_EXT_JAR = b"/system/system_ext/\x00\x00\x00\x00"
+_ZYGOTE_ARM64_LEN22 = 0x528002C3  # mov w3, #0x16
+_ZYGOTE_ARM64_LEN19 = 0x52800263  # mov w3, #0x13
+_ZYGOTE_ARM32_LEN22 = b"\x7a\x44\x16\x23"
+_ZYGOTE_ARM32_LEN19 = b"\x7a\x44\x13\x23"
+
+
+def _zygote_arm64_length_site(data: bytes, string_offset: int) -> int | None:
+    matches = []
+    for offset in range(0, len(data) - 11, 4):
+        adrp, add, mov = struct.unpack_from("<III", data, offset)
+        if (
+            (adrp & 0x9F00001F) != 0x90000002
+            or (add & 0xFFC003FF) != 0x91000042
+            or mov != _ZYGOTE_ARM64_LEN22
+        ):
+            continue
+        imm = ((adrp >> 5) & 0x7FFFF) << 2 | ((adrp >> 29) & 0x3)
+        if imm & (1 << 20):
+            imm -= 1 << 21
+        page = (offset & ~0xFFF) + (imm << 12)
+        if page + ((add >> 10) & 0xFFF) == string_offset:
+            matches.append(offset)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _decode_tbnz_w0_target(data: bytes, offset: int) -> int | None:
+    if offset < 0 or offset + 4 > len(data):
+        return None
+    word = struct.unpack_from("<I", data, offset)[0]
+    if (word & 0xFFF8001F) != 0x37000000:
+        return None
+    imm = (word >> 5) & 0x3FFF
+    if imm & 0x2000:
+        imm -= 0x4000
+    return offset + imm * 4
+
+
+def _encode_tbnz_w0(offset: int, target: int) -> int | None:
+    delta = target - offset
+    if delta % 4 or not -0x8000 <= delta < 0x8000:
+        return None
+    return 0x37000000 | (((delta // 4) & 0x3FFF) << 5)
+
+
+def _zygote_arm64_apk_branch_site(
+    data: bytes, immediate_offset: int
+) -> tuple[int, int] | None:
+    branch_offset = None
+    branch_target = None
+    for offset in range(immediate_offset + 12, immediate_offset + 41, 4):
+        target = _decode_tbnz_w0_target(data, offset)
+        if target is not None:
+            branch_offset = offset
+            branch_target = target
+            break
+    if branch_offset is None or branch_target is None:
+        return None
+
+    for offset in range(branch_target, branch_target + 64, 4):
+        return_true = _decode_tbnz_w0_target(data, offset)
+        if return_true is not None:
+            return branch_offset, return_true
+    return None
+
+
+def _patch_libandroid_runtime_system_ext(path: str, *, arm64: bool, log) -> bool:
+    with open(path, "rb") as stream:
+        original = stream.read()
+    rel = os.path.basename(os.path.dirname(path)) + "/" + os.path.basename(path)
+    if original.count(_ZYGOTE_OLD_SYSTEM_EXT_JAR) != 1:
+        log(f"WARNING: {rel} zygote allowlist string not unique; left unchanged")
+        return False
+
+    string_offset = original.find(_ZYGOTE_OLD_SYSTEM_EXT_JAR)
+    if arm64:
+        immediate_offset = _zygote_arm64_length_site(original, string_offset)
+        if immediate_offset is None:
+            log(
+                f"WARNING: {rel} zygote allowlist arm64 immediate not unique; "
+                "left unchanged"
+            )
+            return False
+        branch_site = _zygote_arm64_apk_branch_site(original, immediate_offset)
+        if branch_site is None:
+            log(
+                f"WARNING: {rel} zygote allowlist arm64 branch not found; "
+                "left unchanged"
+            )
+            return False
+    else:
+        if original.count(_ZYGOTE_ARM32_LEN22) != 1:
+            log(
+                f"WARNING: {rel} zygote allowlist arm32 immediate not unique; "
+                "left unchanged"
+            )
+            return False
+        immediate_offset = original.find(_ZYGOTE_ARM32_LEN22)
+        branch_offset = immediate_offset + 0x24
+        if (
+            original[branch_offset : branch_offset + 2] != b"\x00\x28"
+            or original[branch_offset + 3] != 0xD1
+        ):
+            log(
+                f"WARNING: {rel} zygote allowlist arm32 branch not found; "
+                "left unchanged"
+            )
+            return False
+
+    patched = bytearray(original)
+    patched[string_offset : string_offset + len(_ZYGOTE_OLD_SYSTEM_EXT_JAR)] = (
+        _ZYGOTE_MERGED_SYSTEM_EXT_JAR
+    )
+    if arm64:
+        struct.pack_into("<I", patched, immediate_offset + 8, _ZYGOTE_ARM64_LEN19)
+        branch_offset, return_true = branch_site
+        encoded_branch = _encode_tbnz_w0(branch_offset, return_true)
+        if encoded_branch is None:
+            log(
+                f"WARNING: {rel} zygote allowlist arm64 branch out of range; "
+                "left unchanged"
+            )
+            return False
+        struct.pack_into("<I", patched, branch_offset, encoded_branch)
+    else:
+        patched[immediate_offset : immediate_offset + 4] = _ZYGOTE_ARM32_LEN19
+        patched[branch_offset + 3] = 0xE7
+    with open(path, "wb") as stream:
+        stream.write(patched)
+    log(f"Patched {rel} zygote allowlist for merged system_ext")
+    return True
+
+
+def _patch_zygote_system_ext_allowlist(ctx: PatchContext) -> None:
+    system = ctx.system_root()
+    for relative, arm64 in (
+        (os.path.join("lib64", "libandroid_runtime.so"), True),
+        (os.path.join("lib", "libandroid_runtime.so"), False),
+    ):
+        path = os.path.join(system, relative)
+        if os.path.isfile(path) and not os.path.islink(path):
+            _patch_libandroid_runtime_system_ext(path, arm64=arm64, log=ctx.log)
+
+
+def _copy_hyperos_assets(
+    assets_dir: str, system_ext: str | None, log, product: str | None = None
+) -> None:
+    for partition, target_root in (
+        ("system_ext", system_ext),
+        ("product", product),
+    ):
+        if not target_root:
+            continue
+        source_root = os.path.join(assets_dir, partition)
+        if not os.path.isdir(source_root):
+            continue
+        copied = 0
+        for dirpath, dirnames, filenames in os.walk(source_root):
+            rel_dir = os.path.relpath(dirpath, source_root)
+            target_dir = os.path.normpath(os.path.join(target_root, rel_dir))
+            os.makedirs(target_dir, exist_ok=True)
+            os.chmod(target_dir, 0o755)
+            for dirname in dirnames:
+                os.makedirs(os.path.join(target_dir, dirname), exist_ok=True)
+                os.chmod(os.path.join(target_dir, dirname), 0o755)
+            for filename in filenames:
+                source = os.path.join(dirpath, filename)
+                target = os.path.join(target_dir, filename)
+                fsops.copy_file(source, target)
+                os.chmod(target, 0o644)
+                copied += 1
+        if copied:
+            log(f"Installed HyperOS {partition} assets ({copied} files)")
 
 
 def _drop_prop_key(path: str, key: str) -> None:
@@ -259,6 +673,10 @@ def _clean_hyperos_conflicts(ctx: PatchContext) -> None:
             os.path.join(system_ext, "etc", "build.prop"),
             "ro.audio.ihaladaptervendorextension_enabled",
         )
+        loc_rc = os.path.join(system_ext, "etc", "init", "loc_sys_service.rc")
+        if os.path.lexists(loc_rc):
+            fsops.rmrf(loc_rc)
+            ctx.log("Removed system_ext loc_sys_service.rc")
 
 
 def _apply_hyperos_device_props(ctx: PatchContext) -> None:
@@ -459,8 +877,12 @@ def apply_hyperos_a52sxq_patches(
 ) -> None:
     assets_dir = assets_dir or HYPEROS_ASSETS_DIR
     system_ext = ctx.partition_dirs.get("system_ext")
-    if system_ext:
-        _copy_hyperos_assets(assets_dir, system_ext, ctx.log)
+    _copy_hyperos_assets(
+        assets_dir,
+        system_ext,
+        ctx.log,
+        product=ctx.partition_dirs.get("product"),
+    )
     _clean_hyperos_conflicts(ctx)
     _apply_hyperos_device_props(ctx)
     if not permissive:

@@ -65,12 +65,10 @@ product/app/CameraTools_beta
 product/app/CarWith
 product/app/MINextpay
 product/app/MIPay_FOLD
-product/app/MIUIAiasstService
 product/app/MIUIBarrage
 product/app/MIUIMiCloudSync
 product/app/MIUIReporter
 product/app/MIUITouchAssistant
-product/app/MIUIgreenguard
 product/app/MSA
 product/app/MetokNLP
 product/app/MiBugReport
@@ -82,7 +80,6 @@ product/app/MiuiCit
 product/app/OtaProvision
 product/app/VoiceTrigger
 product/app/XiaoaiRecommendation
-product/app/mi_connect_service
 product/app/MIUISuperMarket_M2_M3
 product/app/MiAONService
 product/app/MiGameService_8550
@@ -91,8 +88,6 @@ product/app/MIUIVideoPlayer
 product/app/cit
 product/app/Longcheer*
 product/app/MiGameService_GameAI
-product/app/MiLinkOS4Cn
-product/app/MIUISuperMarket
 product/app/AiasstVision
 product/app/MiBugReportOS4
 
@@ -100,7 +95,6 @@ product/app/MiBugReportOS4
 product/data-app/GlobalWPSLITE
 product/data-app/MIDrop
 product/data-app/MISTORE_OVERSEA
-product/data-app/MIUINotes
 product/data-app/MIUISoundRecorderTargetSdk30Global
 product/data-app/Opera
 product/data-app/BaiduIME
@@ -112,7 +106,6 @@ product/data-app/MIUIEmailFold
 product/data-app/MIUIHuanji
 product/data-app/MIUIMiDrive
 product/data-app/MIUINotes_PAD
-product/data-app/MIUISoundRecorderTargetSdk30
 product/data-app/MIUIXiaoAiSpeechService
 product/data-app/MIUIYoupin
 product/data-app/MiShopFold
@@ -162,7 +155,6 @@ product/priv-app/HotwordEnrollmentOKGoogleHEXAGON_WIDEBAND
 product/priv-app/HotwordEnrollmentXGoogleHEXAGON_WIDEBAND
 product/priv-app/ExtraPhotoGlobal
 product/priv-app/GoogleOne
-product/priv-app/MIShare
 product/priv-app/MIUIBrowserPad
 product/priv-app/MIUIMusicPAD
 product/priv-app/MIUIVideo
@@ -179,7 +171,6 @@ product/priv-app/MIBrowserGlobal_builtin_before_2021
 product/priv-app/MIUICleanMasterGlobalPad
 product/priv-app/MIUIMusicGlobalPad
 product/priv-app/VoiceAssistAndroidT
-product/priv-app/MIUIAICR
 product/priv-app/MIUIPersonalAssistantPhoneOS4
 product/priv-app/MirrorOS4
 product/priv-app/MiuiBarrage

@@ -91,6 +91,8 @@ def test_xiaomi_patch_merges_mi_ext_and_device_features(tmp_path):
     product.mkdir()
     (product / "etc" / "device_features").mkdir(parents=True)
     (product / "etc" / "device_features" / "existing.xml").write_text("product")
+    (product / "etc" / "permissions").mkdir(parents=True)
+    (product / "etc" / "permissions" / "split-permissions-google.xml").write_text("xml")
     features.mkdir()
     (features / "existing.xml").write_text("source")
     (features / "new.xml").write_text("new")
@@ -110,6 +112,7 @@ def test_xiaomi_patch_merges_mi_ext_and_device_features(tmp_path):
 
     xiaomi.patch(ctx, device_features_dir=str(features))
 
+    assert not (product / "etc" / "permissions" / "split-permissions-google.xml").exists()
     assert (product / "app" / "MiApp" / "MiApp.apk").read_text() == "apk"
     assert (system / "lib64" / "libmi.so").read_text() == "lib"
     assert not (mi_ext / "product" / "app").exists()
@@ -163,6 +166,18 @@ def test_default_debloat_files_and_seeded_configs():
     assert coloros[0] == "my_product/app/OplusCamera"
     assert "mi_ext/product/data-app/*" in hyperos
     assert hyperos.count("product/app/Notes") == 1
+    for kept_app in (
+        "product/priv-app/MIUIAICR",
+        "product/data-app/MIUINotes",
+        "product/app/MiLinkOS4Cn",
+        "product/app/MIUISuperMarket",
+        "product/app/MIUIgreenguard",
+        "product/data-app/MIUISoundRecorderTargetSdk30",
+        "product/app/MIUIAiasstService",
+        "product/app/mi_connect_service",
+        "product/priv-app/MIShare",
+    ):
+        assert kept_app not in hyperos
     assert not any(
         line.startswith(("my_stock/app/AssistantScreen", "my_stock/app/CardService"))
         for line in coloros
@@ -353,6 +368,22 @@ def test_apply_hyperos_assets_conflict_cleanup_and_device_props(tmp_path):
     assert "ro.audio.ihaladaptervendorextension_enabled" not in (
         system_ext / "etc" / "build.prop"
     ).read_text()
+
+
+def test_clean_hyperos_conflicts_removes_loc_sys_service_rc(tmp_path):
+    system_image, system, system_ext, product = make_hyperos_selinux_tree(tmp_path)
+    loc_rc = system_ext / "etc" / "init" / "loc_sys_service.rc"
+    loc_rc.parent.mkdir(parents=True)
+    loc_rc.write_text("service loc_sys_service /system_ext/bin/loc_sys_service\n")
+    ctx = make_ctx(
+        {"system": system_image, "system_ext": system_ext, "product": product},
+        tmp_path,
+        "hyperos",
+    )
+
+    xiaomi._clean_hyperos_conflicts(ctx)
+
+    assert not loc_rc.exists()
 
 
 def test_hyperos_selinux_filtering_omits_undeclared_oplus_types(tmp_path):
@@ -725,3 +756,413 @@ def test_port_sh_help_mentions_permissive():
     )
     assert result.returncode == 0
     assert "--permissive" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("require_auth", "expected"),
+    ((False, "ro.adb.secure=0"), (True, "ro.adb.secure=1")),
+)
+def test_set_auth_mode_updates_system_and_product_props(
+    tmp_path, require_auth, expected
+):
+    from port.image.adb import set_auth_mode
+
+    image_root = tmp_path / "image"
+    system = image_root / "system"
+    product = tmp_path / "product"
+    (system).mkdir(parents=True)
+    (product / "etc").mkdir(parents=True)
+    (system / "build.prop").write_text(
+        "ro.debuggable=1\nro.adb.secure=1\nro.secure=0\n"
+    )
+    (product / "etc" / "build.prop").write_text(
+        "ro.product.brand=Xiaomi\nro.adb.secure=1\n"
+    )
+
+    set_auth_mode(
+        str(image_root), require_auth=require_auth, separate_product=str(product)
+    )
+
+    for props in (system / "build.prop", product / "etc" / "build.prop"):
+        lines = props.read_text().splitlines()
+        assert lines.count(expected) == 1
+        assert not any(
+            line.startswith("ro.adb.secure=") and line != expected for line in lines
+        )
+
+
+def _zygote_ctx(tmp_path):
+    system_image = tmp_path / "system_image"
+    system = system_image / "system"
+    (system / "lib64").mkdir(parents=True)
+    (system / "lib").mkdir(parents=True)
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={"system": str(system_image)},
+        image_files={},
+        log=messages.append,
+    )
+    return ctx, system, messages
+
+
+def test_patch_zygote_system_ext_allowlist_arm64(tmp_path):
+    ctx, system, messages = _zygote_ctx(tmp_path)
+    old = xiaomi._ZYGOTE_OLD_SYSTEM_EXT_JAR
+    new = xiaomi._ZYGOTE_MERGED_SYSTEM_EXT_JAR
+    pc = 0x1000
+    first_branch = pc + 0x20
+    endswith_block = 0x1080
+    endswith_branch = endswith_block + 0x10
+    return_true = 0x10C0
+    string_offset = 0x1200
+    data = bytearray(string_offset + len(old))
+    add_imm12 = string_offset & 0xFFF
+    struct.pack_into(
+        "<III",
+        data,
+        pc,
+        0x90000002,
+        0x91000042 | (add_imm12 << 10),
+        xiaomi._ZYGOTE_ARM64_LEN22,
+    )
+    struct.pack_into(
+        "<I",
+        data,
+        first_branch,
+        xiaomi._encode_tbnz_w0(first_branch, endswith_block),
+    )
+    struct.pack_into(
+        "<I",
+        data,
+        endswith_branch,
+        xiaomi._encode_tbnz_w0(endswith_branch, return_true),
+    )
+    data[string_offset : string_offset + len(old)] = old
+    path = system / "lib64" / "libandroid_runtime.so"
+    path.write_bytes(data)
+
+    xiaomi._patch_zygote_system_ext_allowlist(ctx)
+
+    patched = path.read_bytes()
+    assert patched.count(old) == 0
+    assert patched.count(new) == 1
+    assert struct.unpack_from("<I", patched, pc + 8)[0] == xiaomi._ZYGOTE_ARM64_LEN19
+    assert struct.unpack_from("<I", patched, first_branch)[0] == xiaomi._encode_tbnz_w0(
+        first_branch, return_true
+    )
+    assert (
+        "Patched lib64/libandroid_runtime.so zygote allowlist for merged system_ext"
+        in messages
+    )
+
+
+def test_patch_zygote_system_ext_allowlist_arm32(tmp_path):
+    ctx, system, messages = _zygote_ctx(tmp_path)
+    old = xiaomi._ZYGOTE_OLD_SYSTEM_EXT_JAR
+    new = xiaomi._ZYGOTE_MERGED_SYSTEM_EXT_JAR
+    data = bytearray(0x200)
+    immediate_offset = 0x80
+    branch_offset = immediate_offset + 0x24
+    string_offset = 0x100
+    data[immediate_offset : immediate_offset + 4] = xiaomi._ZYGOTE_ARM32_LEN22
+    data[branch_offset : branch_offset + 4] = b"\x00\x28\xa6\xd1"
+    data[string_offset : string_offset + len(old)] = old
+    path = system / "lib" / "libandroid_runtime.so"
+    path.write_bytes(data)
+
+    xiaomi._patch_zygote_system_ext_allowlist(ctx)
+
+    patched = path.read_bytes()
+    assert patched.count(old) == 0
+    assert patched.count(new) == 1
+    assert patched[immediate_offset : immediate_offset + 4] == xiaomi._ZYGOTE_ARM32_LEN19
+    assert patched[branch_offset : branch_offset + 4] == b"\x00\x28\xa6\xe7"
+    assert (
+        "Patched lib/libandroid_runtime.so zygote allowlist for merged system_ext"
+        in messages
+    )
+
+
+def test_patch_zygote_system_ext_allowlist_mismatch_leaves_file_untouched(tmp_path):
+    ctx, system, messages = _zygote_ctx(tmp_path)
+    old = xiaomi._ZYGOTE_OLD_SYSTEM_EXT_JAR
+    data = bytearray(0x1100)
+    string_offset = 0x1025
+    data[string_offset : string_offset + len(old)] = old
+    path = system / "lib64" / "libandroid_runtime.so"
+    original = bytes(data)
+    path.write_bytes(original)
+
+    xiaomi._patch_zygote_system_ext_allowlist(ctx)
+
+    assert path.read_bytes() == original
+    assert any(
+        "zygote allowlist arm64 immediate not unique" in message
+        for message in messages
+    )
+
+
+def test_shared_uid_allowlist_hyperos_reconcile_shape(tmp_path):
+    from port.oplus import _patch_shared_uid_allowlist
+
+    pm_dir = tmp_path / "smali_classes3" / "com" / "android" / "server" / "pm"
+    pm_dir.mkdir(parents=True)
+    (pm_dir / "PackageManagerServiceUtils.smali").write_text(
+        ".class public final Lcom/android/server/pm/PackageManagerServiceUtils;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public static canJoinSharedUserId("
+        "Ljava/lang/String;Landroid/content/pm/SigningDetails;"
+        "Lcom/android/server/pm/SharedUserSetting;I)Z\n"
+        "    .locals 10\n\n"
+        "    const/4 v0, 0x0\n\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    reconcile = pm_dir / "ReconcilePackageUtils.smali"
+    reconcile.write_text(
+        ".class public final Lcom/android/server/pm/ReconcilePackageUtils;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public static reconcilePackages()V\n"
+        "    .locals 37\n\n"
+        "    :cond_1f\n"
+        "    const/4 v2, 0x1\n\n"
+        "    iget-object v5, v10, Lcom/android/server/pm/SharedUserSetting;->signatures:Lcom/android/server/pm/PackageSignatures;\n\n"
+        "    invoke-interface/range {v34 .. v34}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails()Landroid/content/pm/SigningDetails;\n\n"
+        "    move-result-object v6\n\n"
+        "    iput-object v6, v5, Lcom/android/server/pm/PackageSignatures;->mSigningDetails:Landroid/content/pm/SigningDetails;\n\n"
+        "    sget-object v5, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;\n\n"
+        "    iput-object v5, v10, Lcom/android/server/pm/SharedUserSetting;->signaturesChanged:Ljava/lang/Boolean;\n\n"
+        "    move/from16 v28, v2\n\n"
+        "    :cond_20\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_shared_uid_allowlist(str(tmp_path)) is True
+
+    text = reconcile.read_text()
+    assert ":cond_a52_keep_sig" in text
+    assert (
+        "invoke-interface/range {v34 .. v34}, "
+        "Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()"
+        in text
+    )
+    assert 'move-result-object v6' in text
+    assert 'const-string v5, "com.google.android.iwlan"' in text
+    assert text.count("if-nez v5, :cond_20") == 3
+    assert text.index("if-nez v5, :cond_20") < text.index(":cond_a52_keep_sig")
+    assert "iput-object v6, v5, Lcom/android/server/pm/PackageSignatures" in text
+
+
+
+def _arm32_elf(size=2480):
+    data = bytearray(size)
+    data[:7] = b"\x7fELF\x01\x01\x01"
+    struct.pack_into("<H", data, 18, 40)
+    return bytes(data)
+
+
+def test_patch_lyra_sdk_multiarch_repacks_strips_meta_and_removes_oat(
+    monkeypatch, tmp_path
+):
+    system_image = tmp_path / "system_image"
+    system_lib = system_image / "system" / "lib"
+    system_lib.mkdir(parents=True)
+    stub = system_lib / "libhidltransport.so"
+    stub.write_bytes(_arm32_elf())
+    (system_lib / "not-a-valid-arm32.so").write_bytes(b"x")
+    product = tmp_path / "product"
+    lyra_dir = product / "app" / "LyraSdkSpp"
+    lyra_dir.mkdir(parents=True)
+    apk = lyra_dir / "LyraSdkSpp.apk"
+    with zipfile.ZipFile(apk, "w") as archive:
+        archive.writestr("AndroidManifest.xml", b"manifest")
+        archive.writestr("classes.dex", b"dex")
+        archive.writestr(
+            "lib/arm64-v8a/libmicontinuity_sdk.so", b"arm64" * 100
+        )
+        archive.writestr("resources.arsc", b"arsc")
+        archive.writestr("META-INF/MANIFEST.MF", b"old signature")
+        archive.writestr("META-INF/TEST.SF", b"old signature")
+    oat = lyra_dir / "oat" / "arm64"
+    oat.mkdir(parents=True)
+    (oat / "LyraSdkSpp.odex").write_text("odex")
+    ctx = make_ctx({"system": system_image, "product": product}, tmp_path, "hyperos")
+    commands = []
+    signed = []
+
+    def fake_run(command):
+        commands.append(command)
+        if command[0].endswith("zipalign"):
+            Path(command[-1]).write_bytes(Path(command[-2]).read_bytes())
+
+    monkeypatch.setattr(xiaomi, "_find_sdk_tool", lambda name: f"/sdk/{name}")
+    monkeypatch.setattr(xiaomi, "_run_build_tool", fake_run)
+    monkeypatch.setattr(
+        xiaomi,
+        "_sign_apk_with_ephemeral_key",
+        lambda path, work_dir: signed.append((path, work_dir)),
+    )
+
+    xiaomi._patch_lyra_sdk_multiarch(ctx)
+
+    zipalign_commands = [c for c in commands if c[0].endswith("zipalign")]
+    assert len(zipalign_commands) == 1
+    assert zipalign_commands[0][1:4] == ["-f", "-p", "4"]
+    assert len(signed) == 1
+    assert not (lyra_dir / "oat").exists()
+    with zipfile.ZipFile(apk) as archive:
+        infos = {info.filename: info for info in archive.infolist()}
+        assert not any(name.startswith("META-INF/") for name in infos)
+        assert infos["lib/arm64-v8a/libmicontinuity_sdk.so"].compress_type == zipfile.ZIP_STORED
+        assert infos["lib/armeabi-v7a/libmicontinuity_sdk.so"].compress_type == zipfile.ZIP_STORED
+        assert infos["resources.arsc"].compress_type == zipfile.ZIP_STORED
+        assert archive.read("lib/armeabi-v7a/libmicontinuity_sdk.so") == stub.read_bytes()
+
+
+def test_sign_apk_with_ephemeral_key_invokes_keytool_and_apksigner(monkeypatch, tmp_path):
+    commands = []
+    monkeypatch.setattr(xiaomi.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(xiaomi, "_find_sdk_tool", lambda name: f"/sdk/{name}")
+    monkeypatch.setattr(xiaomi, "_run_build_tool", commands.append)
+
+    xiaomi._sign_apk_with_ephemeral_key(str(tmp_path / "in.apk"), str(tmp_path))
+
+    assert commands[0][:2] == ["/bin/keytool", "-genkeypair"]
+    assert "PKCS12" in commands[0]
+    assert commands[1][:3] == ["/sdk/apksigner", "sign", "--ks"]
+    assert commands[1][-1] == str(tmp_path / "in.apk")
+
+
+def test_ensure_device_features_xml_creates_a52sxq_120hz_fallback(tmp_path):
+    system_image = tmp_path / "system_image"
+    write_system_props(system_image / "system")
+    product = tmp_path / "product"
+    features = product / "etc" / "device_features"
+    features.mkdir(parents=True)
+    (features / "luming.xml").write_text(
+        '<features><integer name="defaultFps">60</integer></features>\n'
+    )
+    ctx = make_ctx({"system": system_image, "product": product}, tmp_path, "hyperos")
+
+    xiaomi._ensure_device_features_xml(ctx)
+
+    target = features / "a52sxq.xml"
+    assert target.is_file()
+    assert '<integer name="defaultFps">120</integer>' in target.read_text()
+    assert '<integer name="defaultFps">60</integer>' not in target.read_text()
+
+
+def test_hyperos_bt_apex_fix_assets_and_installation(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    script_path = repo / "device/a52sxq/hyperos/system_ext/bin/a52sxq-bt-apex-fix.sh"
+    rc_path = repo / "device/a52sxq/hyperos/system_ext/etc/init/init.a52sxq_bt.rc"
+    script = script_path.read_text()
+    rc = rc_path.read_text()
+    assert "cat \"$src\" > \"$tmp\"" in script
+    assert "chcon u:object_r:system_lib_file:s0" in script
+    assert "mount -o bind \"$DST\" \"$SRC\"" in script
+    assert "for target in /apex/com.android.bt@*/lib64" in script
+    assert "on property:apexd.status=ready" in rc
+    assert "exec u:r:a52sxq_init:s0 root root -- /system/bin/sh /system_ext/bin/a52sxq-bt-apex-fix.sh" in rc
+
+    system_image, system, system_ext, product = make_hyperos_selinux_tree(tmp_path)
+    ctx = make_ctx(
+        {"system": system_image, "system_ext": system_ext, "product": product},
+        tmp_path,
+        "hyperos",
+    )
+
+    xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=True)
+
+    assert (system_ext / "bin" / "a52sxq-bt-apex-fix.sh").read_text() == script
+    assert (system_ext / "etc" / "init" / "init.a52sxq_bt.rc").read_text() == rc
+
+
+def test_hyperos_vulkan_and_product_overlay_assets_installation(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    hyperos = repo / "device/a52sxq/hyperos"
+    script_path = hyperos / "system_ext/bin/a52sxq-vulkan-fix.sh"
+    rc_path = hyperos / "system_ext/etc/init/init.a52sxq_vulkan.rc"
+    script = script_path.read_text()
+    rc = rc_path.read_text()
+    assert "SRC=/system_ext/lib64/vulkan615" in script
+    assert "VENDOR_HW=/vendor/lib64/hw" in script
+    assert "cp -a \"$VENDOR_HW\"/* \"$DST\"/" in script
+    assert "for src in \"$SRC\"/*.so" in script
+    assert "chcon -R u:object_r:same_process_hal_file:s0" in script
+    assert "mount -o bind \"$DST\" \"$VENDOR_HW\"" in script
+    assert "on post-fs && property:ro.product.vendor.device=a52sxq" in rc
+    assert "exec u:r:a52sxq_init:s0 root root -- /system/bin/sh /system_ext/bin/a52sxq-vulkan-fix.sh" in rc
+
+    driver_dir = hyperos / "system_ext/lib64/vulkan615"
+    expected = {
+        "vulkan.adreno.so",
+        "notadreno_utils.so",
+        "notdmabufheap.so",
+        "notgsl.so",
+        "notllvm-glnext.so",
+        "notllvm-qgl.so",
+    }
+    assert {path.name for path in driver_dir.iterdir()} == expected
+    uuid = (driver_dir / "notadreno_utils.so").read_bytes()[0x29E0:0x29F0]
+    assert uuid.hex() == "03000000000000000000000000000000"
+
+    system_image, system, system_ext, product = make_hyperos_selinux_tree(tmp_path)
+    ctx = make_ctx(
+        {"system": system_image, "system_ext": system_ext, "product": product},
+        tmp_path,
+        "hyperos",
+    )
+
+    xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=True)
+
+    staged_driver = system_ext / "lib64" / "vulkan615"
+    assert {path.name for path in staged_driver.iterdir()} == expected
+    assert (staged_driver / "notadreno_utils.so").read_bytes()[0x29E0:0x29F0] == uuid
+    assert (system_ext / "bin" / "a52sxq-vulkan-fix.sh").read_text() == script
+    assert (system_ext / "etc" / "init" / "init.a52sxq_vulkan.rc").read_text() == rc
+    source_overlay = hyperos / "product/overlay/A52sxqSystemUIOverlay.apk"
+    staged_overlay = product / "overlay" / "A52sxqSystemUIOverlay.apk"
+    assert staged_overlay.read_bytes() == source_overlay.read_bytes()
+    assert stat.S_IMODE(staged_overlay.stat().st_mode) == 0o644
+    assert stat.S_IMODE((product / "overlay").stat().st_mode) == 0o755
+
+def test_hyperos_skip_mount_keeps_product_partition_mountable():
+    config = (
+        Path(__file__).resolve().parents[1]
+        / "device/a52sxq/hyperos/system_ext/etc/init/config/skip_mount.cfg"
+    ).read_text()
+    lines = config.splitlines()
+    assert "/product" not in lines
+    assert "/product/*" not in lines
+
+
+def test_xiaomi_rewrites_merged_system_ext_file_contexts(tmp_path):
+    system_image = tmp_path / "system_image"
+    write_system_props(system_image / "system")
+    product = tmp_path / "product"
+    product.mkdir()
+    system_ext = tmp_path / "system_ext"
+    contexts = system_ext / "etc" / "selinux" / "system_ext_file_contexts"
+    contexts.parent.mkdir(parents=True)
+    contexts.write_text(
+        "/system_ext/bin/hyos_spawner u:object_r:zygote_exec:s0\n"
+        "/system_ext/bin/mcd u:object_r:mcd_exec:s0\n"
+        "/system/framework/framework.jar u:object_r:system_file:s0\n"
+    )
+    ctx = make_ctx(
+        {"system": system_image, "product": product, "system_ext": system_ext},
+        tmp_path,
+        "hyperos",
+    )
+
+    xiaomi._rewrite_merged_system_ext_file_contexts(ctx)
+
+    lines = contexts.read_text().splitlines()
+    assert (
+        "/(system_ext|system/system_ext)/bin/hyos_spawner "
+        "u:object_r:zygote_exec:s0"
+    ) in lines
+    assert not any(line.startswith("/system_ext/") for line in lines)
+    assert "/system/framework/framework.jar u:object_r:system_file:s0" in lines

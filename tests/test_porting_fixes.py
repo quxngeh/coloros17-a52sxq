@@ -1246,7 +1246,10 @@ def test_patch_shared_uid_allowlist(tmp_path):
         "    invoke-interface {v6}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails()Landroid/content/pm/SigningDetails;\n\n"
         "    move-result-object v7\n\n"
         "    iput-object v7, v2, Lcom/android/server/pm/PackageSignatures;->mSigningDetails:Landroid/content/pm/SigningDetails;\n\n"
+        "    move/from16 v28, v1\n\n"
         "    goto :goto_15\n\n"
+        "    :cond_24\n"
+        "    move-object/from16 v19, v1\n\n"
         "    :goto_15\n"
         "    return-void\n"
         ".end method\n"
@@ -2354,8 +2357,6 @@ def test_a52sxq_render_update_binary(tmp_path):
 
     # quiet installer: two header lines + one Flashing line per write,
     # everything else silent (aborts still print via abort())
-    import re as _re
-
     progress = [
         line
         for line in script.splitlines()
@@ -2798,6 +2799,9 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
     )
     perf_rc.write_text(service + rest)
     (tmp_path / "unpacked" / "product" / "build.prop").write_text("x=1\n")
+    product_etc = tmp_path / "unpacked" / "product" / "etc"
+    product_etc.mkdir()
+    (product_etc / "build.prop").write_text("ro.adb.secure=1\n")
     camera = tmp_path / "unpacked" / "my_product" / "app" / "OplusCamera"
     camera.mkdir(parents=True)
     bootreg = tmp_path / "unpacked" / "my_stock" / "priv-app" / "OplusBootReg"

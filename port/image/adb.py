@@ -81,16 +81,22 @@ def set_auth_mode(
             "the build must include a regular /product/etc/build.prop"
         )
 
-    with props.open(encoding="utf-8", errors="surrogateescape") as stream:
-        lines = [
-            line
-            for line in stream
-            if line.split("=", 1)[0].strip() != "ro.adb.secure"
-        ]
-    with props.open("w", encoding="utf-8", errors="surrogateescape") as stream:
-        body = "".join(lines)
-        if body and not body.endswith("\n"):
-            stream.write(body + "\n")
-        else:
-            stream.write(body)
-        stream.write(f"ro.adb.secure={int(require_auth)}\n")
+    def write_auth_prop(path: Path) -> None:
+        with path.open(encoding="utf-8", errors="surrogateescape") as stream:
+            lines = [
+                line
+                for line in stream
+                if line.split("=", 1)[0].strip() != "ro.adb.secure"
+            ]
+        with path.open("w", encoding="utf-8", errors="surrogateescape") as stream:
+            body = "".join(lines)
+            if body and not body.endswith("\n"):
+                stream.write(body + "\n")
+            else:
+                stream.write(body)
+            stream.write(f"ro.adb.secure={int(require_auth)}\n")
+
+    write_auth_prop(props)
+    system_props = root / "system" / "build.prop"
+    if system_props.is_file() and not system_props.is_symlink():
+        write_auth_prop(system_props)

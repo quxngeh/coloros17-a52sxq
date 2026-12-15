@@ -735,18 +735,30 @@ def apply_a52sxq_patches(
         added = _append_props_dedup(product_prop, A52SXQ_HDR_PROPS)
         log(f"Applied {added} product HDR properties")
 
-    # 7. Optional personal ADB pubkey.
-    if adb_pubkey:
-        from port.image.adb import install_public_key, set_auth_mode
+    # 7. Optional personal ADB pubkey and permissive bring-up USB debugging.
+    permissive_bringup = permissive and not release
+    if adb_pubkey or permissive_bringup:
+        from port.image.adb import install_public_key, read_public_key, set_auth_mode
         from port.core import pipeline as _pipeline
 
         _pipeline.force_enable_usb_debugging(ctx)
-        with open(adb_pubkey, "rb") as f:
-            install_public_key(stage_system, f.read().strip())
+        if adb_pubkey:
+            public_key = read_public_key(adb_pubkey)
+            install_public_key(stage_system, public_key)
+            product_etc = os.path.join(stage_product, "etc")
+            if os.path.isdir(product_etc):
+                security_dir = os.path.join(product_etc, "security")
+                os.makedirs(security_dir, exist_ok=True)
+                product_key = os.path.join(security_dir, "adb_keys")
+                with open(product_key, "wb") as stream:
+                    stream.write(public_key)
+                os.chmod(product_key, 0o644)
+            log(f"Embedded ADB public key from {adb_pubkey}")
         set_auth_mode(
-            stage_system, require_auth=True, separate_product=stage_product
+            stage_system,
+            require_auth=not permissive_bringup,
+            separate_product=stage_product,
         )
-        log(f"Embedded ADB public key from {adb_pubkey}")
 
     if release:
         _check_release_props(stage_system, stage_product, log)

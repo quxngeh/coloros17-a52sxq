@@ -2062,34 +2062,62 @@ def _patch_shared_uid_allowlist(out_dir: str) -> bool:
             rtext = f.read()
         if ":cond_a52_keep_sig" not in rtext:
             cond_re = re.compile(
-                r"(    :cond_23\n)"
-                r"(?=    const/4 v1, 0x1\n\n"
-                r"    iget-object v2, v10, "
-                r"Lcom/android/server/pm/SharedUserSetting;->signatures)"
+                r"(?P<label>    :cond_[0-9a-f]+\n)"
+                r"(?P<body>"
+                r"    const/4 (?P<constreg>v\d+), 0x1\n+"
+                r"    iget-object (?P<sigreg>v\d+), v\d+, "
+                r"Lcom/android/server/pm/SharedUserSetting;->signatures:"
+                r"Lcom/android/server/pm/PackageSignatures;\n+"
+                r"    invoke-interface(?:/range)? "
+                r"\{(?P<pkg>v\d+)(?: \.\. (?P=pkg))?\}, "
+                r"Lcom/android/internal/pm/parsing/pkg/ParsedPackage;"
+                r"->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\n+"
+                r"    move-result-object (?P<detailsreg>v\d+)\n+"
+                r"    iput-object v\d+, v\d+, "
+                r"Lcom/android/server/pm/PackageSignatures;->mSigningDetails:"
+                r"Landroid/content/pm/SigningDetails;\n+"
+                r"[\s\S]*?)"
+                r"^    :(?P<skip>(?:goto|cond)_[0-9a-f]+)\n",
+                re.MULTILINE,
             )
             rmatch = cond_re.search(rtext)
             if rmatch:
+                package_reg = rmatch.group("pkg")
+                regnum = int(package_reg[1:])
+                if regnum <= 15:
+                    package_invoke = f"invoke-interface {{{package_reg}}}"
+                else:
+                    package_invoke = (
+                        f"invoke-interface/range {{{package_reg} .. {package_reg}}}"
+                    )
+                body = rmatch.group("body")
+                goto_labels = re.findall(
+                    r"^    goto :((?:goto|cond)_[0-9a-f]+)$", body, re.MULTILINE
+                )
+                skip_label = goto_labels[-1] if goto_labels else rmatch.group("skip")
+                name_reg = rmatch.group("detailsreg")
+                scratch_reg = rmatch.group("sigreg")
                 rlines = [
                     "",
-                    "    invoke-interface {v6}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()Ljava/lang/String;",
+                    f"    {package_invoke}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()Ljava/lang/String;",
                     "",
-                    "    move-result-object v1",
+                    f"    move-result-object {name_reg}",
                     "",
                 ]
                 for package, _suid in _SHARED_UID_ALLOWLIST:
                     rlines += [
-                        f'    const-string v2, "{package}"',
+                        f'    const-string {scratch_reg}, "{package}"',
                         "",
-                        "    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z",
+                        f"    invoke-virtual {{{scratch_reg}, {name_reg}}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z",
                         "",
-                        "    move-result v2",
+                        f"    move-result {scratch_reg}",
                         "",
-                        "    if-nez v2, :goto_15",
+                        f"    if-nez {scratch_reg}, :{skip_label}",
                         "",
                     ]
                 rlines.append("    :cond_a52_keep_sig")
                 rinjection = "\n".join(rlines) + "\n"
-                insert_at = rmatch.end(1)
+                insert_at = rmatch.end("label")
                 rtext = rtext[:insert_at] + rinjection + rtext[insert_at:]
                 with open(reconcile, "w") as f:
                     f.write(rtext)
