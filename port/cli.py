@@ -1271,10 +1271,13 @@ umount /product 2>/dev/null
 $LPTOOLS unmap system 2>/dev/null
 $LPTOOLS unmap product 2>/dev/null
 
-# Shrink product first: this frees the previous ROM's product space inside
-# super BEFORE system grows into it. vendor and odm stay 100% untouched.
+# Free previous ROM's product/system extents in super before allocating new
+# sizes (handles both ColorOS -> HyperOS where product grows and HyperOS ->
+# ColorOS where system grows).
+$LPTOOLS resize product 0 2>/dev/null
+{bundle_resize}$LPTOOLS resize system 0 2>/dev/null
 $LPTOOLS resize product $PRODUCT_SIZE || abort "lptools resize product failed"
-{bundle_resize}$LPTOOLS resize system $SYSTEM_SIZE || abort "lptools resize system failed"
+$LPTOOLS resize system $SYSTEM_SIZE || abort "lptools resize system failed"
 
 $LPTOOLS map system || abort "lptools map system failed"
 $LPTOOLS map product || abort "lptools map product failed"
