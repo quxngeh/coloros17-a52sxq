@@ -6320,3 +6320,146 @@ def test_strip_prop_prefixes_game_voip_audio(tmp_path):
         assert prefix not in out
     assert "ro.product.brand=OnePlus" in out
     assert "persist.sys.timezone=Europe/Oslo" in out
+
+
+def test_a52sxq_imsstack_seapp_contexts(tmp_path):
+    from port.oplus import _patch_a52sxq_selinux_enforcing
+
+    system = tmp_path / "system"
+    selinux = system / "etc" / "selinux"
+    selinux.mkdir(parents=True)
+    (selinux / "plat_file_contexts").write_text("/dev/null u:object_r:null_device:s0\n")
+    system_ext = tmp_path / "system_ext"
+    se_selinux = system_ext / "etc" / "selinux"
+    se_selinux.mkdir(parents=True)
+    (se_selinux / "system_ext_seapp_contexts").write_text(
+        "user=_app seinfo=platform name=com.android.ims domain=radio type=radio_data_file\n"
+    )
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={"system": str(system), "system_ext": str(system_ext)},
+        image_files={},
+        log=messages.append,
+    )
+
+    _patch_a52sxq_selinux_enforcing(ctx)
+
+    seapp = (se_selinux / "system_ext_seapp_contexts").read_text()
+    assert (
+        "user=_app seinfo=platform name=com.android.imsstack "
+        "isPrivApp=true domain=radio type=radio_data_file\n" in seapp
+    )
+    assert seapp.endswith("\n")
+    assert any("imsstack" in m for m in messages)
+
+    # idempotent: a second run must not duplicate the entry
+    _patch_a52sxq_selinux_enforcing(ctx)
+    seapp2 = (se_selinux / "system_ext_seapp_contexts").read_text()
+    assert seapp2.count("name=com.android.imsstack") == 1
+
+
+def test_a52sxq_ims_sms_fallback(tmp_path):
+    from port.oplus import _patch_a52sxq_ims_sms_fallback
+
+    smali_dir = tmp_path / "com" / "android" / "internal" / "telephony"
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "ImsSmsDispatcher$4.smali"
+    target.write_text(
+        ".class public Lcom/android/internal/telephony/ImsSmsDispatcher$4;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public blacklist onSendSmsResult(IIIII)V\n"
+        "    .locals 26\n"
+        "\n"
+        "    move-object/from16 v0, p0\n"
+        "\n"
+        "    move/from16 v1, p2\n"
+        "\n"
+        "    move/from16 v2, p3\n"
+        "\n"
+        "    move/from16 v5, p4\n"
+        "\n"
+        "    move/from16 v6, p5\n"
+        "\n"
+        "    const-string v3, \"onSendSmsResult token=\"\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_a52sxq_ims_sms_fallback(str(tmp_path)) is True
+    text = target.read_text()
+    # status==2 && reason==0x13 -> status=4 rewrite injected after the param
+    # copies, using low registers v2/v5 (p3/p4 sit in v29/v30 which if-ne
+    # cannot encode).
+    assert "const/4 v7, 0x2" in text
+    assert "if-ne v2, v7, :cond_a52_sms_fb" in text
+    assert "const/16 v7, 0x13" in text
+    assert "if-ne v5, v7, :cond_a52_sms_fb" in text
+    assert "const/4 v2, 0x4" in text
+    # injection sits between the p5 copy and the first real instruction
+    assert text.index("move/from16 v6, p5") < text.index("const/4 v7, 0x2")
+    assert text.index("const/4 v7, 0x2") < text.index('const-string v3, "onSendSmsResult')
+
+    # idempotent (labels are renamed by baksmali on rebuild, so the guard
+    # keys on the surviving instructions)
+    assert _patch_a52sxq_ims_sms_fallback(str(tmp_path)) is False
+
+
+def test_a52sxq_sim_reenable(tmp_path):
+    from port.oplus import _patch_a52sxq_sim_reenable
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "subscription"
+    )
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "SubscriptionManagerService.smali"
+    target.write_text(
+        ".class public Lcom/android/internal/telephony/subscription/SubscriptionManagerService;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".field private final blacklist mSimState:[I\n\n"
+        ".method public blacklist setUiccApplicationsEnabled(ZI)V\n"
+        "    .locals 6\n"
+        "\n"
+        "    invoke-static {}, Landroid/os/Binder;->clearCallingIdentity()J\n"
+        "\n"
+        "    move-result-wide v2\n"
+        "\n"
+        "    const/4 v4, 0x0\n"
+        "\n"
+        "    iget-object v1, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionDatabaseManager:Lcom/android/internal/telephony/subscription/SubscriptionDatabaseManager;\n"
+        "\n"
+        "    :cond_3\n"
+        "    invoke-static {v2, v3}, Landroid/os/Binder;->restoreCallingIdentity(J)V\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_a52sxq_sim_reenable(str(tmp_path)) is True
+    text = target.read_text()
+    # guard: only when enabling (p1 != 0), ext path did not handle it
+    # (v4 == 0) and the sub is still slot-less (simSlotIndex < 0)
+    assert "if-eqz p1, :cond_a52_sim_refresh_done" in text
+    assert "if-nez v4, :cond_a52_sim_refresh_done" in text
+    assert "->getSimSlotIndex()I" in text
+    assert "if-gez v6, :cond_a52_sim_refresh_done" in text
+    assert "a52sxqRefreshEnabledSimSlot(Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;)V" in text
+    # .locals bumped so v6 is a type-clean fresh local
+    assert "    .locals 7\n" in text
+    # helper method appended at the end of the class
+    assert ".method private blacklist a52sxqRefreshEnabledSimSlot" in text
+    helper = text[text.index(".method private blacklist a52sxqRefreshEnabledSimSlot"):]
+    assert "->getIccId()Ljava/lang/String;" in helper
+    assert "->getStrippedIccid(Ljava/lang/String;)Ljava/lang/String;" in helper
+    assert "const/16 v5, 0xa" in helper  # SIM_STATE_LOADED (ordinal+1)
+    assert "->updateSubscription(I)V" in helper
+    # stripped ICCIDs compared case-insensitively, and updateSubscription
+    # runs under the phone identity rather than the caller's
+    assert "->equalsIgnoreCase(Ljava/lang/String;)Z" in helper
+    assert "->clearCallingIdentity()J" in helper
+    assert "->restoreCallingIdentity(J)V" in helper
+    assert ".catchall {:try_start_a52 .. :try_end_a52} :catchall_a52" in helper
+    assert ":catchall_a52" in helper
+
+    # idempotent
+    assert _patch_a52sxq_sim_reenable(str(tmp_path)) is False

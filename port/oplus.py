@@ -8811,6 +8811,31 @@ def _patch_a52sxq_selinux_enforcing(
                 f.write(text)
             ctx.log(f"system_ext_service_contexts: added {', '.join(added)}")
 
+    # 3b. com.android.imsstack has no sharedUserId, so with seinfo=platform it
+    #     would run as platform_app while com.android.telephony.imsmedia is
+    #     android.uid.phone (u:r:radio:s0). Passing the RTP/RTCP socket FDs
+    #     from IImsMedia.openSession across platform_app -> radio is rejected
+    #     by binder under enforcing (FAILED_TRANSACTION -2147483646 /
+    #     CODE_MEDIA_INIT_FAILED), so pin the ImsStack process into the radio
+    #     domain as well.
+    seapp_path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_seapp_contexts"
+    )
+    seapp_line = (
+        "user=_app seinfo=platform name=com.android.imsstack "
+        "isPrivApp=true domain=radio type=radio_data_file\n"
+    )
+    if os.path.isfile(seapp_path):
+        with open(seapp_path, "r", errors="surrogateescape") as f:
+            text = f.read()
+        if "name=com.android.imsstack" not in text:
+            if not text.endswith("\n"):
+                text += "\n"
+            text += seapp_line
+            with open(seapp_path, "w", errors="surrogateescape") as f:
+                f.write(text)
+            ctx.log("system_ext_seapp_contexts: com.android.imsstack -> radio domain")
+
     # 4. CIL rules in system_ext sepolicy (both release and debug variants).
     boot_avcs = ""
     avcs_path = os.path.join(
@@ -9567,6 +9592,249 @@ def _patch_a52sxq_network_stack_retry(out_dir: str) -> bool:
     return True
 
 
+def _patch_a52sxq_ims_sms_fallback(out_dir: str) -> bool:
+    """Fall back to CS SMS when Samsung's RIL returns an empty SMSC.
+
+    On carriers where GET_SMSC_ADDRESS comes back empty (e.g. Globe PH),
+    ImsStack reports onSendSmsResultError with status=2 (SEND_STATUS_ERROR,
+    permanent) and reason=19 (RESULT_INVALID_SMSC_ADDRESS). Android only
+    retries over the CS network for status=4 (SEND_STATUS_ERROR_FALLBACK),
+    so SMS over VoLTE never falls back. Rewrite exactly that (status=2,
+    reason=19) pair to status=4 at the top of onSendSmsResult so the
+    fallback logic takes over.
+    """
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com", "android", "internal", "telephony", "ImsSmsDispatcher$4.smali"
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    # Labels do not survive a baksmali round trip, so detect the injected
+    # instructions themselves: 0x13 in v7 only exists inside this patch.
+    mm = re.search(
+        r"\.method public blacklist onSendSmsResult\(IIIII\)V\n.*?^\.end method",
+        text,
+        re.S | re.M,
+    )
+    if mm and "const/16 v7, 0x13" in mm.group(0):
+        return False
+    # p3 (status) and p4 (reason) live in high registers (v29/v30) which the
+    # 4-bit if-ne encoding cannot address, but the method copies them into
+    # the low registers v2/v5 at entry and never reads p3/p4 again, so
+    # rewriting v2 right after the copies is equivalent to rewriting p3.
+    anchor = (
+        ".method public blacklist onSendSmsResult(IIIII)V\n"
+        "    .locals 26\n"
+        "\n"
+        "    move-object/from16 v0, p0\n"
+        "\n"
+        "    move/from16 v1, p2\n"
+        "\n"
+        "    move/from16 v2, p3\n"
+        "\n"
+        "    move/from16 v5, p4\n"
+        "\n"
+        "    move/from16 v6, p5\n"
+    )
+    if text.count(anchor) != 1:
+        return False
+    # v7 is a dead scratch register here: nothing has been written to any
+    # local yet, so clobbering it before its first real write is safe.
+    injection = (
+        "\n"
+        "    const/4 v7, 0x2\n"
+        "\n"
+        "    if-ne v2, v7, :cond_a52_sms_fb\n"
+        "\n"
+        "    const/16 v7, 0x13\n"
+        "\n"
+        "    if-ne v5, v7, :cond_a52_sms_fb\n"
+        "\n"
+        "    const/4 v2, 0x4\n"
+        "\n"
+        "    :cond_a52_sms_fb\n"
+    )
+    text = text.replace(anchor, anchor + injection, 1)
+    with open(target, "w") as f:
+        f.write(text)
+    return True
+
+
+_A52SXQ_SIM_REFRESH_HELPER = """
+.method private blacklist a52sxqRefreshEnabledSimSlot(Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;)V
+    .locals 8
+
+    invoke-virtual {p1}, Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;->getIccId()Ljava/lang/String;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_a52_ret
+
+    invoke-virtual {v0}, Ljava/lang/String;->isEmpty()Z
+
+    move-result v1
+
+    if-nez v1, :cond_a52_ret
+
+    invoke-static {v0}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->getStrippedIccid(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    iget-object v1, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSimState:[I
+
+    if-eqz v1, :cond_a52_ret
+
+    array-length v2, v1
+
+    const/4 v3, 0x0
+
+    :cond_a52_loop
+    if-ge v3, v2, :cond_a52_ret
+
+    aget v4, v1, v3
+
+    const/16 v5, 0xa
+
+    if-eq v4, v5, :cond_a52_check
+
+    const/4 v5, 0x5
+
+    if-ne v4, v5, :cond_a52_next
+
+    :cond_a52_check
+    invoke-direct {p0, v3}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->getIccId(I)Ljava/lang/String;
+
+    move-result-object v4
+
+    if-eqz v4, :cond_a52_next
+
+    invoke-static {v4}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->getStrippedIccid(Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v4
+
+    invoke-virtual {v0, v4}, Ljava/lang/String;->equalsIgnoreCase(Ljava/lang/String;)Z
+
+    move-result v4
+
+    if-eqz v4, :cond_a52_next
+
+    invoke-static {}, Landroid/os/Binder;->clearCallingIdentity()J
+
+    move-result-wide v6
+
+    :try_start_a52
+    invoke-direct {p0, v3}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->updateSubscription(I)V
+    :try_end_a52
+    .catchall {:try_start_a52 .. :try_end_a52} :catchall_a52
+
+    invoke-static {v6, v7}, Landroid/os/Binder;->restoreCallingIdentity(J)V
+
+    goto :cond_a52_ret
+
+    :catchall_a52
+    move-exception v0
+
+    invoke-static {v6, v7}, Landroid/os/Binder;->restoreCallingIdentity(J)V
+
+    throw v0
+
+    :cond_a52_next
+    add-int/lit8 v3, v3, 0x1
+
+    goto :cond_a52_loop
+
+    :cond_a52_ret
+    return-void
+.end method
+"""
+
+
+def _patch_a52sxq_sim_reenable(out_dir: str) -> bool:
+    """Un-stick physical SIM re-enable when Samsung RILD stays silent.
+
+    setUiccApplicationsEnabled(true) flips the DB bit and RILD acks
+    ENABLE_UICC_APPLICATIONS without ever sending
+    UNSOL_RESPONSE_SIM_STATUS_CHANGED (UiccProfile was already LOADED), so
+    updateSubscription() never runs and simSlotIndex stays -1 forever; the
+    next enable tap is a no-op because the DB bit is already true. When the
+    enable path completes and the sub is still slot-less, match its iccId
+    against the loaded slots and poke updateSubscription() for the match.
+    """
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com", "android", "internal", "telephony",
+            "subscription", "SubscriptionManagerService.smali",
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    if "a52sxqRefreshEnabledSimSlot" in text:
+        return False
+    m = re.search(
+        r"\.method public blacklist setUiccApplicationsEnabled\(ZI\)V\n.*?^\.end method",
+        text,
+        re.S | re.M,
+    )
+    if not m:
+        return False
+    body = m.group(0)
+    if ".locals 6" not in body.split("\n", 1)[1]:
+        return False
+    # Exit of the enable path: restoreCallingIdentity + return-void right
+    # after :cond_3. v1 still holds the SubscriptionInfoInternal snapshot and
+    # v4 the setUiccApplicationsEnabledExt() result (0 when the Qualcomm ext
+    # path did not handle it). Injected after the restore so a throwing
+    # updateSubscription() can never leak the cleared calling identity.
+    exit_block = (
+        "    :cond_3\n"
+        "    invoke-static {v2, v3}, Landroid/os/Binder;->restoreCallingIdentity(J)V\n"
+        "\n"
+        "    return-void\n"
+    )
+    if body.count(exit_block) != 1:
+        return False
+    injected = (
+        "    :cond_3\n"
+        "    invoke-static {v2, v3}, Landroid/os/Binder;->restoreCallingIdentity(J)V\n"
+        "\n"
+        "    if-eqz p1, :cond_a52_sim_refresh_done\n"
+        "\n"
+        "    if-nez v4, :cond_a52_sim_refresh_done\n"
+        "\n"
+        "    invoke-virtual {v1}, Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;->getSimSlotIndex()I\n"
+        "\n"
+        "    move-result v6\n"
+        "\n"
+        "    if-gez v6, :cond_a52_sim_refresh_done\n"
+        "\n"
+        "    invoke-direct {p0, v1}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->a52sxqRefreshEnabledSimSlot(Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;)V\n"
+        "\n"
+        "    :cond_a52_sim_refresh_done\n"
+        "\n"
+        "    return-void\n"
+    )
+    # Bump .locals 6 -> 7 so v6 is a fresh local that never aliases a
+    # reference-typed register elsewhere in the method (the dex verifier
+    # merges types at branch joins; p0/p1/p2 shift up automatically).
+    new_body = body.replace("    .locals 6\n", "    .locals 7\n", 1)
+    new_body = new_body.replace(exit_block, injected, 1)
+    text = text[: m.start()] + new_body + text[m.end():]
+    # Append the helper as a new method at the end of the class.
+    if not text.rstrip().endswith(".end method"):
+        return False
+    text = text.rstrip() + "\n" + _A52SXQ_SIM_REFRESH_HELPER
+    with open(target, "w") as f:
+        f.write(text)
+    return True
+
+
 def _patch_oos17_frameworks(
     ctx: PatchContext, *, version_label: str | None = None
 ) -> None:
@@ -9760,6 +10028,26 @@ def _patch_oos17_frameworks(
             os.path.join(fw_dir, "oat", "arm64", "subsystem-framework.*")
         )
         ctx.log("Patched ISubsysRadio wait out of subsystem-framework")
+
+    telephony_jar = os.path.join(fw_dir, "telephony-common.jar")
+    if os.path.isfile(telephony_jar):
+
+        def edit_telephony(out_dir: str) -> bool:
+            changed = _patch_a52sxq_ims_sms_fallback(out_dir)
+            changed = _patch_a52sxq_sim_reenable(out_dir) or changed
+            return changed
+
+        if edit_framework(telephony_jar, edit_telephony, no_debug_info=True):
+            _remove_stale_profiles(telephony_jar)
+            fsops.rmrf(telephony_jar + ".fsv_meta")
+            fsops.rmrf(os.path.join(fw_dir, "boot-telephony-common.*"))
+            fsops.rmrf(
+                os.path.join(fw_dir, "arm64", "boot-telephony-common.*")
+            )
+            fsops.rmrf(
+                os.path.join(fw_dir, "oat", "arm64", "telephony-common.*")
+            )
+            ctx.log("Patched SMS fallback + SIM re-enable in telephony-common")
 
     ext = ctx.partition_dirs.get("system_ext")
     if ext:
