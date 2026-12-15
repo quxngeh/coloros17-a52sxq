@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Direct ColorOS 17 firmware-to-TWRP port pipeline for Samsung Galaxy A52s 5G
+Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port pipeline for Samsung Galaxy A52s 5G
 (SM-A528B / a52sxq). Bypasses the generic GSI build flow: no Phh/Treble
 bloat, no laurel_sprout patches, no avbtool signing — only the MysticGSI +
 a52sxq patches verified on-device.
@@ -17,12 +17,14 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections.abc import Sequence
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from port.core import fsops  # noqa: E402
+from port import debloat  # noqa: E402
 
 SUPER_SIZE = 10_643_046_400
 SUPER_GROUP = "samsung_dynamic_partitions"
@@ -48,6 +50,7 @@ A52SXQ_PARTITIONS = (
     "system",
     "system_ext",
     "product",
+    "mi_ext",
     "vendor",
     "my_product",
     "my_stock",
@@ -70,66 +73,12 @@ CN_CARD_PATHS = (
     "my_stock/app/CardService",
 )
 
-DEBLOAT_PATHS = (
-    # Core/stub removals
-    "my_product/app/OplusCamera",
-    # Settings binds AudioxService even without ro.oplus.audio.effect.type.
-    # Samsung lacks effect 41f6c0f4, so it retries creation every three seconds.
-    "my_product/app/AudioEffectCenter",
-    "my_product/priv-app/GooglePlayServicesUpdater",
-    # Group A — CN-only background services
-    # my_stock/priv-app/UMS (com.oplus.pantanal.ums) is kept: it is the Seedling
-    # engine ColorOS apps post Live Alerts / fluid cloud cards through.
-    "my_product/app/BaiduInput_U_Product",
-    "my_stock/priv-app/GlobalSearch",
-    "my_stock/priv-app/Metis",
-    "my_stock/app/MCS",
-    "my_stock/app/InstantService",
-    "my_stock/priv-app/CTAutoRegist",
-    "system/system_ext/priv-app/DeepThinker",
-    # OPLUS "subsystem" hub (com.oplus.subsys), host of the SubsysPlugins_plugin_*
-    # packages (AppSense, MotionSense, WifiQoe, ...) for CN online services.
-    # Its PantaConnect client re-binds com.heytap.accessory on a timer, and that
-    # package is disabled on this port, so every attempt logs "PTC.SDK ...
-    # Unable to start service" plus a failed binder transaction — about 250 log
-    # lines a minute for a service that can never start. `pm disable-user` does
-    # not stop it: the process is persistent and survives the disable, so the
-    # APK itself has to go.
-    "system/system_ext/app/SubsystemApp",
-    # Group B — user-selected apps
-    "my_stock/app/Browser",
-    "my_product/priv-app/NewCallSdk",
-    "my_stock/app/Pictorial",
-    "my_stock/priv-app/OCar",
-    "my_stock/app/KeKePay",
-    "my_stock/app/CarLink",
-    # Group C — my_stock/del-app removals (17 user-approved apps kept)
-    "my_stock/del-app/Music",
-    "my_stock/del-app/BrowserVideo",
-    "my_stock/del-app/Gamecenter",
-    "my_stock/del-app/TickService",
-    "my_stock/del-app/BackupAndRestore",
-    "my_stock/del-app/Melody",
-    "my_stock/del-app/OplusQuickGame",
-    "my_stock/del-app/OPCommunity",
-    "my_stock/del-app/UPTsmService",
-    "my_stock/del-app/KeKeUserCenterMember",
-    "my_stock/del-app/FamilyGuard",
-    "my_stock/del-app/Tips",
-    "my_stock/del-app/PhoneManagerLite",
-    "my_stock/del-app/AIPaper",
-    "my_stock/del-app/SoftsimRedteaRoaming",
-    "my_stock/del-app/RiderMode",
-    "my_stock/del-app/OPPOStore",
-    # Group D — user-selected 2025-12-09 removals
-    "my_stock/del-app/Health",
-    "my_stock/del-app/FinShellWallet",
-    "my_stock/del-app/OplusDocumentsReader",
-    "my_product/del-app/Keyboard",
-    "my_product/del-app/HeytapReader",
-    "my_product/del-app/SogouInput_U_Product_Del",
-    "my_product/del-app/ConsumerIRApp",
+DEBLOAT_PATHS = tuple(
+    debloat.load_debloat_file(
+        os.path.join(REPO_ROOT, "configs", "debloat_coloros.txt")
+    )
 )
+
 
 DEVICE_DIR = os.path.join(REPO_ROOT, "device", "a52sxq")
 STOCK_DIR = os.path.join(REPO_ROOT, "a52sxq_stock")
@@ -370,6 +319,10 @@ def apply_a52sxq_patches(
     permissive: bool = False,
     release: bool = False,
     cn_cards: bool = False,
+    debloat_file: str | None = None,
+    keep_entries: Sequence[str] | None = None,
+    extra_debloat: Sequence[str] | None = None,
+    no_debloat: bool = False,
     log=default_log,
 ) -> tuple[str, str]:
     """Assembles the direct a52sxq stage tree and applies only the verified
@@ -407,6 +360,13 @@ def apply_a52sxq_patches(
     se_link = os.path.join(stage_system, "system_ext")
     fsops.rmrf(se_link)
     os.symlink("/system/system_ext", se_link)
+
+    # HyperOS carries Xiaomi-specific system/product overlays in mi_ext. Keep
+    # it as a rootfs partition until xiaomi.patch merges its payload below.
+    if "mi_ext" in partition_dirs:
+        target = os.path.join(stage_system, "mi_ext")
+        fsops.rmrf(target)
+        _copy_tree(partition_dirs["mi_ext"], target, log)
 
     # my_* partitions fold into the rootfs root (no separate dynamic
     # partitions for them in this direct port).
@@ -446,13 +406,6 @@ def apply_a52sxq_patches(
 
     log(f"[timing] tree assembly (_copy_tree): {time.monotonic() - t_asm:.1f}s")
 
-    # 1. Minimal debloat — stock apps/themes/fonts/sounds all preserved.
-    for rel in DEBLOAT_PATHS + (() if cn_cards else CN_CARD_PATHS):
-        target = os.path.join(stage_system, rel)
-        if os.path.isdir(target):
-            fsops.rmrf(target)
-            log(f"Debloated {rel}")
-
     # Keep the shim available for explicit init start, and preserve the
     # independent swapon_all trigger in the same file. Do not stop the QTI HAL.
     perf_rc = os.path.join(system_dir, "system_ext", "etc", "init", "perfservice.rc")
@@ -475,6 +428,9 @@ def apply_a52sxq_patches(
             log(f"Stripped genfscon from {cil}")
 
     patch_partitions = {"system": stage_system, "product": stage_product}
+    mi_ext_stage = os.path.join(stage_system, "mi_ext")
+    if os.path.isdir(mi_ext_stage):
+        patch_partitions["mi_ext"] = mi_ext_stage
     if os.path.isdir(os.path.join(system_dir, "system_ext")):
         patch_partitions["system_ext"] = os.path.join(system_dir, "system_ext")
     if "vendor" in partition_dirs:
@@ -491,7 +447,7 @@ def apply_a52sxq_patches(
         image_files={name: "" for name in patch_partitions},
         log=log,
         patches_dir=DEVICE_DIR,
-        rom_type="oxygenos",
+        rom_type="auto",
     )
     try:
         ctx.capture_info()
@@ -499,6 +455,12 @@ def apply_a52sxq_patches(
         ctx.info.android_version = "17"
     if not ctx.info.android_version:
         ctx.info.android_version = "17"
+    from port.core import vendors
+
+    vendors.detect_rom_type(ctx)
+    if ctx.rom_type == "auto":
+        ctx.rom_type = "hyperos" if "mi_ext" in patch_partitions else "oxygenos"
+    log(f"Detected ROM type: {ctx.rom_type}")
 
     # 3. Boot-critical generic pipeline fixes (same as tools/porting/pipeline.py,
     # without Phh/Treble/GSI bloat, laurel_sprout patches or avbtool signing).
@@ -541,44 +503,74 @@ def apply_a52sxq_patches(
                 os.path.join(part_dir, "etc", "selinux", name), "vendor.camera"
             )
     pipeline.drop_selinux_mappings(ctx)
-    # oplus.patch merges every my_*/build.prop into system/system/build.prop
-    # (stripping conflicting ro.product.*/ro.zygote keys) and patches the
-    # binder monitor. Runs before _apply_a52sxq_device_info and before the
-    # final system.prop append below so the a52sxq props win.
-    oplus.patch(ctx)
+    extra_defaults = ()
+    if ctx.rom_type not in ("hyperos", "miui") and not cn_cards:
+        extra_defaults = CN_CARD_PATHS
+    debloat.apply_debloat(
+        stage_system,
+        stage_product,
+        ctx.rom_type,
+        debloat_file=debloat_file,
+        keep=keep_entries,
+        extra_debloat=extra_debloat,
+        no_debloat=no_debloat,
+        extra_defaults=extra_defaults,
+        log=log,
+    )
 
-    # 4. Verified framework + hardware patches (oplus.py, no reimplementation).
-    log("Patching services.jar / oplus-services.jar (apktool, takes minutes)...")
-    # Settings' About device card shows "17.0.1 | quxng" (framework hook).
-    oplus._patch_oos17_frameworks(ctx, version_label=A52SXQ_VERSION_LABEL)
-    oplus._patch_surfaceflinger_hwc(ctx)
-    oplus._patch_a52sxq_libui_fod_usage(ctx)
-    oplus._patch_a52sxq_noisy_services_and_logs(ctx)
-    oplus._patch_a52sxq_osense_memory_thresholds(ctx)
-    oplus._patch_inputflinger_powerkey(ctx)
-    oplus._patch_bluetooth_ldac(ctx)
-    oplus._patch_oplus_performance_hal(ctx)
-    oplus._prepare_a52sxq_bpf_compat(ctx)
-    oplus._ensure_zygote_and_mediaserver(ctx)
-    oplus._ensure_llndk_camera_metadata(ctx)
-    oplus._clean_multimedia_daemon_list(ctx)
-    oplus._clean_op15_overlays_and_features(ctx)
-    oplus._clean_stock_system_props(ctx)
-    oplus._patch_nfc_crash(ctx)
-    oplus._install_a52sxq_ims_and_nfc(ctx)
-    oplus._patch_a52sxq_ims_ext(ctx)
-    oplus._install_a52sxq_face_unlock(ctx)
-    oplus._install_a52sxq_vintf_manifest(ctx)
-    oplus._install_a52sxq_dolby_c2(ctx)
-    oplus._install_a52sxq_dolby(ctx)
-    if not permissive:
-        oplus._patch_a52sxq_selinux_enforcing(ctx)
-    oplus._patch_a52sxq_global_gms(ctx)
-    oplus._patch_a52sxq_usb_init(ctx)
-    oplus._patch_a52sxq_carrier_config(ctx)
-    oplus._install_a52sxq_ringtones(ctx)
-    oplus._fix_oplus_opex_avbkey(ctx)
-    oplus._apply_a52sxq_device_info(ctx)
+    if ctx.rom_type in ("hyperos", "miui"):
+        from port import xiaomi
+
+        xiaomi.patch(ctx)
+        xiaomi.patch_frameworks(ctx)
+        oplus._patch_a52sxq_libui_fod_usage(ctx)
+        oplus._patch_bluetooth_ldac(ctx)
+        oplus._prepare_a52sxq_bpf_compat(ctx)
+        oplus._ensure_zygote_and_mediaserver(ctx)
+        oplus._ensure_llndk_camera_metadata(ctx)
+        oplus._install_a52sxq_ims_and_nfc(ctx)
+        oplus._patch_a52sxq_usb_init(ctx)
+        oplus._patch_a52sxq_carrier_config(ctx)
+        xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=permissive)
+    else:
+        # oplus.patch merges every my_*/build.prop into system/system/build.prop
+        # (stripping conflicting ro.product.*/ro.zygote keys) and patches the
+        # binder monitor. Runs before _apply_a52sxq_device_info and before the
+        # final system.prop append below so the a52sxq props win.
+        oplus.patch(ctx)
+
+        # 4. Verified framework + hardware patches (oplus.py, no reimplementation).
+        log("Patching services.jar / oplus-services.jar (apktool, takes minutes)...")
+        # Settings' About device card shows "17.0.1 | quxng" (framework hook).
+        oplus._patch_oos17_frameworks(ctx, version_label=A52SXQ_VERSION_LABEL)
+        oplus._patch_surfaceflinger_hwc(ctx)
+        oplus._patch_a52sxq_libui_fod_usage(ctx)
+        oplus._patch_a52sxq_noisy_services_and_logs(ctx)
+        oplus._patch_a52sxq_osense_memory_thresholds(ctx)
+        oplus._patch_inputflinger_powerkey(ctx)
+        oplus._patch_bluetooth_ldac(ctx)
+        oplus._patch_oplus_performance_hal(ctx)
+        oplus._prepare_a52sxq_bpf_compat(ctx)
+        oplus._ensure_zygote_and_mediaserver(ctx)
+        oplus._ensure_llndk_camera_metadata(ctx)
+        oplus._clean_multimedia_daemon_list(ctx)
+        oplus._clean_op15_overlays_and_features(ctx)
+        oplus._clean_stock_system_props(ctx)
+        oplus._patch_nfc_crash(ctx)
+        oplus._install_a52sxq_ims_and_nfc(ctx)
+        oplus._patch_a52sxq_ims_ext(ctx)
+        oplus._install_a52sxq_face_unlock(ctx)
+        oplus._install_a52sxq_vintf_manifest(ctx)
+        oplus._install_a52sxq_dolby_c2(ctx)
+        oplus._install_a52sxq_dolby(ctx)
+        if not permissive:
+            oplus._patch_a52sxq_selinux_enforcing(ctx)
+        oplus._patch_a52sxq_global_gms(ctx)
+        oplus._patch_a52sxq_usb_init(ctx)
+        oplus._patch_a52sxq_carrier_config(ctx)
+        oplus._install_a52sxq_ringtones(ctx)
+        oplus._fix_oplus_opex_avbkey(ctx)
+        oplus._apply_a52sxq_device_info(ctx)
 
     # 4. a52sxq-specific overlay/init files.
     init_src = os.path.join(DEVICE_DIR, "init", "init.a52sxq.rc")
@@ -638,9 +630,14 @@ def apply_a52sxq_patches(
     # com.android.vending is already in privapp-permissions-google-product.xml).
     phonesky = os.path.join(STOCK_DIR, "gms", "Phonesky.apk")
     if os.path.isfile(phonesky):
-        target = os.path.join(
-            stage_system, "my_product", "priv-app", "Phonesky", "Phonesky.apk"
-        )
+        if os.path.isdir(os.path.join(stage_system, "my_product")):
+            target = os.path.join(
+                stage_system, "my_product", "priv-app", "Phonesky", "Phonesky.apk"
+            )
+        else:
+            target = os.path.join(
+                stage_product, "priv-app", "Phonesky", "Phonesky.apk"
+            )
         fsops.copy_file(phonesky, target)
         os.chmod(target, 0o644)
         log("Bundled Google Play Store (Phonesky.apk)")
@@ -651,9 +648,14 @@ def apply_a52sxq_patches(
     for name in ("Gboard", "Chrome"):
         apk = os.path.join(STOCK_DIR, "gms", f"{name}.apk")
         if os.path.isfile(apk):
-            target = os.path.join(
-                stage_system, "my_product", "app", name, f"{name}.apk"
-            )
+            if os.path.isdir(os.path.join(stage_system, "my_product")):
+                target = os.path.join(
+                    stage_system, "my_product", "app", name, f"{name}.apk"
+                )
+            else:
+                target = os.path.join(
+                    stage_product, "app", name, f"{name}.apk"
+                )
             fsops.copy_file(apk, target)
             os.chmod(target, 0o644)
             log(f"Bundled preinstalled Google app ({name}.apk)")
@@ -670,20 +672,51 @@ def apply_a52sxq_patches(
                 os.chmod(target, 0o644)
                 log(f"Bundled {apk}")
 
-    # 5b. Default launcher dock: phone, SMS, Chrome, Aperture.
-    _patch_a52sxq_launcher_dock(stage_system, log)
+    # 5b. Default launcher dock: phone, SMS, Chrome, Aperture (Oplus only).
+    if ctx.rom_type not in ("hyperos", "miui"):
+        _patch_a52sxq_launcher_dock(stage_system, log)
 
-    # 6. Verified ColorOS 17 + a52sxq properties.
+    # 6. Verified ROM-specific + a52sxq properties.
     prop_lines: list[str] = []
-    system_prop = os.path.join(DEVICE_DIR, "system.prop")
-    if os.path.isfile(system_prop):
-        with open(system_prop) as f:
-            prop_lines = f.read().splitlines()
-    prop_lines += [
-        "persist.sys.usb.config=adb",
-        "ro.separate.soft=24924",
-        "persist.sys.oplus.roundcorner.disable=1",
-    ]
+    if ctx.rom_type in ("hyperos", "miui"):
+        hyperos_prop = os.path.join(DEVICE_DIR, "hyperos", "system.prop")
+        if os.path.isfile(hyperos_prop):
+            with open(hyperos_prop) as f:
+                prop_lines = f.read().splitlines()
+        system_prop = os.path.join(DEVICE_DIR, "system.prop")
+        if os.path.isfile(system_prop):
+            oplus_only = (
+                "oplus",
+                "horae",
+                "midasd",
+                "osense",
+                "oguard",
+                "unirender",
+                "altair",
+            )
+            with open(system_prop) as f:
+                for line in f.read().splitlines():
+                    if any(token in line.lower() for token in oplus_only):
+                        continue
+                    prop_lines.append(line)
+        system_build_prop = os.path.join(system_dir, "build.prop")
+        if os.path.isfile(system_build_prop):
+            with open(system_build_prop, errors="surrogateescape") as f:
+                if "ro.miui.product.home=com.mi.android.globallauncher" in f.read():
+                    prop_lines.append(
+                        "ro.miui.product.home=com.mi.android.globallauncher"
+                    )
+        prop_lines.append("persist.sys.usb.config=adb")
+    else:
+        system_prop = os.path.join(DEVICE_DIR, "system.prop")
+        if os.path.isfile(system_prop):
+            with open(system_prop) as f:
+                prop_lines = f.read().splitlines()
+        prop_lines += [
+            "persist.sys.usb.config=adb",
+            "ro.separate.soft=24924",
+            "persist.sys.oplus.roundcorner.disable=1",
+        ]
     if release:
         # later lines win in _append_props_dedup: default to file transfer
         # with ADB off instead of the development default (adb).
@@ -889,6 +922,9 @@ def build_partition_images(
     merged_se = os.path.join(stage_system, "system", "system_ext")
     if os.path.isdir(merged_se):
         part_dirs["system_ext"] = merged_se
+    mi_ext_dir = os.path.join(stage_system, "mi_ext")
+    if os.path.isdir(mi_ext_dir):
+        part_dirs["mi_ext"] = mi_ext_dir
     for name in os.listdir(stage_system):
         if name.startswith("my_") and os.path.isdir(
             os.path.join(stage_system, name)
@@ -906,10 +942,10 @@ def build_partition_images(
     merged_labels: dict = {}
     if system_labels:
         merged_labels.update(_load_labels(system_labels) or {})
-    for part, prefix in (
-        [("system_ext", "/system/system_ext")]
-        + [(name, "/" + name) for name in sorted(part_dirs) if name.startswith("my_")]
-    ):
+    folded = [(name, "/" + name) for name in sorted(part_dirs) if name.startswith("my_")]
+    if "mi_ext" in part_dirs:
+        folded.append(("mi_ext", "/mi_ext"))
+    for part, prefix in [("system_ext", "/system/system_ext")] + folded:
         labels_file = os.path.join(labels_root, part + ".json")
         if not os.path.isfile(labels_file):
             continue
@@ -1061,11 +1097,20 @@ def _physical_write_failure(part: str) -> str:
     return f'abort "{part}.img write failed"'
 
 
-def _default_output_zip(display_id: str, date_str: str | None = None) -> str:
-    mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
-    ver = mo.group(2) if mo else "17"
+def _default_output_zip(
+    display_id: str,
+    date_str: str | None = None,
+    *,
+    rom_type: str = "coloros",
+    hyperos_version: str = "",
+) -> str:
     if date_str is None:
         date_str = time.strftime("%Y%m%d")
+    if rom_type in ("hyperos", "miui"):
+        ver = (hyperos_version or "4").removeprefix("OS")
+        return os.path.join("out", f"HyperOS-{ver}-a52sxq-{date_str}.zip")
+    mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
+    ver = mo.group(2) if mo else "17"
     return os.path.join("out", f"ColorOS-{ver}-a52sxq-{date_str}.zip")
 
 
@@ -1084,6 +1129,23 @@ def _coloros_header(display_id: str) -> tuple[str, str]:
     )
 
 
+def _installer_header(
+    display_id: str,
+    *,
+    rom_type: str = "coloros",
+    hyperos_version: str = "",
+    donor_model: str = "",
+) -> tuple[str, str]:
+    if rom_type in ("hyperos", "miui"):
+        ver = (hyperos_version or "4").removeprefix("OS")
+        donor = donor_model or display_id or "Xiaomi donor firmware"
+        return (
+            f"HyperOS {ver} for Galaxy A52s 5G (a52sxq) by quxng",
+            f"Ported from Xiaomi HyperOS ({donor})",
+        )
+    return _coloros_header(display_id)
+
+
 def render_update_binary(
     system_size: int,
     product_size: int,
@@ -1093,6 +1155,9 @@ def render_update_binary(
     sys_size_4k: int = 0,
     bundle: dict | None = None,
     display_id: str = "",
+    rom_type: str = "coloros",
+    hyperos_version: str = "",
+    donor_model: str = "",
 ) -> str:
     """Renders the POSIX sh TWRP update-binary. Independently testable.
 
@@ -1138,9 +1203,14 @@ fi
 """
         for p in physical
     )
-    hdr1, hdr2 = _coloros_header(display_id)
+    hdr1, hdr2 = _installer_header(
+        display_id,
+        rom_type=rom_type,
+        hyperos_version=hyperos_version,
+        donor_model=donor_model,
+    )
     return f"""#!/sbin/sh
-# ColorOS 17 -> a52sxq direct port installer (TWRP/OrangeFox)
+# ColorOS 17 / HyperOS 4 -> a52sxq direct port installer (TWRP/OrangeFox)
 OUTFD=$2
 ZIPFILE=$3
 
@@ -1277,7 +1347,17 @@ def repack_twrp_zip(
             imgs[name] = dst
     system_fs = meta.get("system.img", "(erofs)").split("(")[-1].split(")")[0]
     product_fs = meta.get("product.img", "(ext4)").split("(")[-1].split(")")[0]
-    extra = {k: meta[k] for k in ("display_id", "fingerprint") if k in meta}
+    extra = {
+        k: meta[k]
+        for k in (
+            "display_id",
+            "fingerprint",
+            "rom_type",
+            "hyperos_version",
+            "donor_model",
+        )
+        if k in meta
+    }
     extra["repacked_from"] = os.path.basename(source_zip)
     tmp_out = output_zip
     if os.path.abspath(output_zip) == os.path.abspath(source_zip):
@@ -1379,7 +1459,13 @@ def build_twrp_zip(
     for key, value in (extra_info or {}).items():
         info_lines.append(f"{key}: {value}")
 
-    hdr1, hdr2 = _coloros_header((extra_info or {}).get("display_id", ""))
+    extra_info = extra_info or {}
+    hdr1, hdr2 = _installer_header(
+        extra_info.get("display_id", ""),
+        rom_type=extra_info.get("rom_type", "coloros"),
+        hyperos_version=extra_info.get("hyperos_version", ""),
+        donor_model=extra_info.get("donor_model", ""),
+    )
     updater_script = (
         f"# Dummy file; flasher logic is in update-binary\n# {hdr1}\n# {hdr2}\n"
     )
@@ -1426,6 +1512,9 @@ def build_twrp_zip(
                 system_size, product_size, system_fs, product_fs,
                 0, 0, bundle_sizes,
                 display_id=(extra_info or {}).get("display_id", ""),
+                rom_type=(extra_info or {}).get("rom_type", "coloros"),
+                hyperos_version=(extra_info or {}).get("hyperos_version", ""),
+                donor_model=(extra_info or {}).get("donor_model", ""),
             )
         )
         sys_header = 30 + len(name_system) + 20  # zip64 extra for stored
@@ -1448,6 +1537,9 @@ def build_twrp_zip(
             system_size, product_size, system_fs, product_fs,
             sys_offset_4k, sys_size_4k, bundle_sizes,
             display_id=(extra_info or {}).get("display_id", ""),
+            rom_type=(extra_info or {}).get("rom_type", "coloros"),
+            hyperos_version=(extra_info or {}).get("hyperos_version", ""),
+            donor_model=(extra_info or {}).get("donor_model", ""),
         )
         assert len(update_binary) == binary_len, (
             "update-binary length changed between probe and real render"
@@ -1536,7 +1628,7 @@ def build_twrp_zip(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Direct ColorOS 17 firmware-to-TWRP port for a52sxq"
+        description="Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port for a52sxq"
     )
     parser.add_argument(
         "firmware", nargs="?", help="firmware zip or extracted directory"
@@ -1585,6 +1677,31 @@ def main(argv=None) -> int:
         action="store_true",
         help="keep Quick Glance and the Intelligent Service Framework "
         "(ColorOS CN widget picker and cards)",
+    )
+    parser.add_argument(
+        "--debloat-file",
+        default=None,
+        metavar="PATH",
+        help="commentable debloat list (default depends on the detected ROM)",
+    )
+    parser.add_argument(
+        "--keep",
+        action="append",
+        default=[],
+        metavar="ENTRY",
+        help="keep a debloat entry by path, basename or glob (repeatable)",
+    )
+    parser.add_argument(
+        "--debloat",
+        action="append",
+        default=[],
+        metavar="ENTRY",
+        help="add an extra debloat path or glob (repeatable)",
+    )
+    parser.add_argument(
+        "--no-debloat",
+        action="store_true",
+        help="disable all debloating",
     )
     parser.add_argument(
         "--release",
@@ -1640,6 +1757,10 @@ def main(argv=None) -> int:
         permissive=args.permissive,
         release=args.release,
         cn_cards=args.cn_cards,
+        debloat_file=args.debloat_file,
+        keep_entries=args.keep,
+        extra_debloat=args.debloat,
+        no_debloat=args.no_debloat,
         log=log,
     )
     timer.mark("apply_a52sxq_patches")
@@ -1663,7 +1784,33 @@ def main(argv=None) -> int:
                     extra["display_id"] = line.strip().split("=", 1)[1]
                 elif line.startswith("ro.build.fingerprint="):
                     extra["fingerprint"] = line.strip().split("=", 1)[1]
-    output_zip = args.output or _default_output_zip(extra.get("display_id", ""))
+                elif line.startswith("ro.system.build.fingerprint="):
+                    extra.setdefault("fingerprint", line.strip().split("=", 1)[1])
+                elif line.startswith("ro.mi.os.version.incremental="):
+                    extra["hyperos_version"] = line.strip().split("=", 1)[1]
+    if extra.get("hyperos_version") or os.path.isdir(
+        os.path.join(stage_system, "mi_ext")
+    ):
+        extra["rom_type"] = "hyperos"
+        extra.setdefault("hyperos_version", "")
+    miui_version = ""
+    product_prop = os.path.join(stage_product, "etc", "build.prop")
+    if os.path.isfile(product_prop):
+        with open(product_prop, errors="surrogateescape") as f:
+            for line in f:
+                if line.startswith("ro.product.product.model="):
+                    extra["donor_model"] = line.strip().split("=", 1)[1]
+                elif line.startswith("ro.miui.ui.version.name="):
+                    miui_version = line.strip().split("=", 1)[1]
+                elif line.startswith("ro.product.build.fingerprint="):
+                    extra.setdefault("fingerprint", line.strip().split("=", 1)[1])
+    if "rom_type" not in extra and miui_version:
+        extra["rom_type"] = "miui"
+    output_zip = args.output or _default_output_zip(
+        extra.get("display_id", ""),
+        rom_type=extra.get("rom_type", "coloros"),
+        hyperos_version=extra.get("hyperos_version", ""),
+    )
     os.makedirs(os.path.dirname(output_zip) or ".", exist_ok=True)
     build_twrp_zip(
         system_img,

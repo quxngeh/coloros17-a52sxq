@@ -357,8 +357,14 @@ _A52SXQ_BPF_HEXPATCHES = {
             # Override both uname kver sites to 0x050a00ef (5.10.239) so netd1shot
             # matches netbpfload and attaches all loaded BPF programs cleanly.
             (
-                "083d10530861090be90b40b960c2843c608201ad0801090b",
-                "e81d805248a1a072e90b40b960c2843c608201ad1f2003d5",
+                (
+                    "083d10530861090be90b40b960c2843c608201ad0801090b",
+                    "e81d805248a1a072e90b40b960c2843c608201ad1f2003d5",
+                ),
+                (
+                    "083d10530861090be90340b960c2843ce00303ad0801090b",
+                    "e81d805248a1a072e90340b960c2843ce00303ad1f2003d5",
+                ),
             ),
             (
                 "083d10530861090be90740b90801090b",
@@ -674,6 +680,7 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
     apex_dir = os.path.join(system, "apex")
     candidates = sorted(
         glob.glob(os.path.join(apex_dir, "*android.tethering*.apex"))
+        + glob.glob(os.path.join(apex_dir, "*android.tethering*.capex"))
     )
     if not candidates:
         return
@@ -703,11 +710,26 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
 
             with open(src_path, "rb") as f:
                 raw = f.read()
-            missing = [
-                old_hex
-                for old_hex, _ in patches
-                if bytes.fromhex(old_hex) not in raw
-            ]
+            resolved_patches = []
+            missing = []
+            for patch_item in patches:
+                variants = (
+                    (patch_item,)
+                    if isinstance(patch_item[0], str)
+                    else patch_item
+                )
+                resolved = next(
+                    (
+                        (old_hex, new_hex)
+                        for old_hex, new_hex in variants
+                        if bytes.fromhex(old_hex) in raw
+                    ),
+                    None,
+                )
+                if resolved is None:
+                    missing.append(variants[0][0])
+                else:
+                    resolved_patches.append(resolved)
             if missing:
                 ctx.log(
                     f"a52sxq BPF: {apex_rel} pattern did not match; "
@@ -715,7 +737,7 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
                 )
                 continue
 
-            for old_hex, new_hex in patches:
+            for old_hex, new_hex in resolved_patches:
                 hexpatch(ctx, src_path, old_hex, new_hex)
             if stub_sym and not patch_elf_symbol(
                 ctx, src_path, stub_sym, "00008052c0035fd6"
