@@ -6286,7 +6286,7 @@ def test_default_output_zip():
 
     assert _default_output_zip(
         "PKX110_17.0.1.201(CN01)", "20261214"
-    ) == os.path.join("out", "ColorOS-17.0.1-a52sxq-20261214.zip")
+    ) == os.path.join("out", "ColorOS-17.0.1-PKX110-a52sxq-20261214.zip")
     assert _default_output_zip("", "20261214") == os.path.join(
         "out", "ColorOS-17-a52sxq-20261214.zip"
     )

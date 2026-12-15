@@ -486,8 +486,15 @@ def test_hyperos_output_zip_and_installer_header():
         "", "20261214", rom_type="hyperos", hyperos_version="OS4.0.1"
     ) == os.path.join("out", "HyperOS-4.0.1-a52sxq-20261214.zip")
     assert cli._default_output_zip(
+        "",
+        "20261214",
+        rom_type="hyperos",
+        hyperos_version="OS4.0.1",
+        donor_model="Redmi Note 14",
+    ) == os.path.join("out", "HyperOS-4.0.1-Redmi-Note-14-a52sxq-20261214.zip")
+    assert cli._default_output_zip(
         "PKX110_17.0.1.201(CN01)", "20261214"
-    ) == os.path.join("out", "ColorOS-17.0.1-a52sxq-20261214.zip")
+    ) == os.path.join("out", "ColorOS-17.0.1-PKX110-a52sxq-20261214.zip")
 
     hdr = cli._installer_header(
         "", rom_type="hyperos", hyperos_version="OS4.0.1", donor_model="Redmi Note 14"

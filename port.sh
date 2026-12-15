@@ -23,6 +23,7 @@ Options:
   --keep <entry>      keep a debloat path/basename/glob (repeatable)
   --debloat <entry>   add an extra debloat path/glob (repeatable)
   --no-debloat        disable all debloating
+  --dsu               output a DSU Sideloader zip with only system/product images
   --allow-oversize    bypass super budget check
   --bundle <dir>      vendor/odm/boot/dtbo/vendor_boot/vbmeta(_system) images to
                       flash as-is (default: a52sxq_stock/bundle when it exists)
@@ -49,7 +50,7 @@ while [ $# -gt 0 ]; do
             WORK_DIR="$2"; shift 2 ;;
         --work-dir=*)
             WORK_DIR="${1#*=}"; shift ;;
-        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--permissive|--no-bundle|--cn-cards|--no-debloat)
+        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--permissive|--no-bundle|--cn-cards|--no-debloat|--dsu)
             EXTRA_ARGS+=("$1"); shift ;;
         --debloat-file|--keep|--debloat)
             EXTRA_ARGS+=("$1" "$2"); shift 2 ;;

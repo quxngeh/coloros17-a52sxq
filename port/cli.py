@@ -51,6 +51,11 @@ A52SXQ_PARTITIONS = (
     "system_ext",
     "product",
     "mi_ext",
+    "product_h",
+    "hw_product",
+    "preas",
+    "preavs",
+    "cust",
     "vendor",
     "my_product",
     "my_stock",
@@ -72,6 +77,9 @@ CN_CARD_PATHS = (
     "my_stock/app/AssistantScreen",
     "my_stock/app/CardService",
 )
+
+HONOR_FOLDED_PARTITIONS = ("product_h", "hw_product", "preas", "preavs", "cust")
+HONOR_ROM_TYPES = ("magicos", "harmonyos", "emui")
 
 DEBLOAT_PATHS = tuple(
     debloat.load_debloat_file(
@@ -368,6 +376,15 @@ def apply_a52sxq_patches(
         fsops.rmrf(target)
         _copy_tree(partition_dirs["mi_ext"], target, log)
 
+    # Honor/Huawei firmware carries these as separate logical partitions, but
+    # this direct port folds them into system.img beneath their original names.
+    for name in HONOR_FOLDED_PARTITIONS:
+        if name not in partition_dirs:
+            continue
+        target = os.path.join(stage_system, name)
+        fsops.rmrf(target)
+        _copy_tree(partition_dirs[name], target, log)
+
     # my_* partitions fold into the rootfs root (no separate dynamic
     # partitions for them in this direct port).
     for name in A52SXQ_PARTITIONS:
@@ -436,7 +453,7 @@ def apply_a52sxq_patches(
     if "vendor" in partition_dirs:
         patch_partitions["vendor"] = partition_dirs["vendor"]
     for name in A52SXQ_PARTITIONS:
-        if not name.startswith("my_"):
+        if not name.startswith("my_") and name not in HONOR_FOLDED_PARTITIONS:
             continue
         path = os.path.join(stage_system, name)
         if os.path.isdir(path):
@@ -459,7 +476,14 @@ def apply_a52sxq_patches(
 
     vendors.detect_rom_type(ctx)
     if ctx.rom_type == "auto":
-        ctx.rom_type = "hyperos" if "mi_ext" in patch_partitions else "oxygenos"
+        if "mi_ext" in patch_partitions:
+            ctx.rom_type = "hyperos"
+        elif any(
+            name in patch_partitions for name in ("product_h", "hw_product")
+        ):
+            ctx.rom_type = "magicos"
+        else:
+            ctx.rom_type = "oxygenos"
     log(f"Detected ROM type: {ctx.rom_type}")
 
     # 3. Boot-critical generic pipeline fixes (same as tools/porting/pipeline.py,
@@ -504,7 +528,7 @@ def apply_a52sxq_patches(
             )
     pipeline.drop_selinux_mappings(ctx)
     extra_defaults = ()
-    if ctx.rom_type not in ("hyperos", "miui") and not cn_cards:
+    if ctx.rom_type not in ("hyperos", "miui", *HONOR_ROM_TYPES) and not cn_cards:
         extra_defaults = CN_CARD_PATHS
     debloat.apply_debloat(
         stage_system,
@@ -517,6 +541,8 @@ def apply_a52sxq_patches(
         extra_defaults=extra_defaults,
         log=log,
     )
+
+    pipeline.detect_64bit_only(ctx)
 
     if ctx.rom_type in ("hyperos", "miui"):
         from port import xiaomi
@@ -532,6 +558,20 @@ def apply_a52sxq_patches(
         oplus._patch_a52sxq_usb_init(ctx)
         oplus._patch_a52sxq_carrier_config(ctx)
         xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=permissive)
+    elif ctx.rom_type in HONOR_ROM_TYPES:
+        from port import huawei, xiaomi
+
+        huawei.patch(ctx)
+        xiaomi.patch_frameworks(ctx)
+        oplus._patch_a52sxq_libui_fod_usage(ctx)
+        oplus._patch_bluetooth_ldac(ctx)
+        oplus._prepare_a52sxq_bpf_compat(ctx)
+        oplus._ensure_zygote_and_mediaserver(ctx)
+        oplus._ensure_llndk_camera_metadata(ctx)
+        oplus._install_a52sxq_ims_and_nfc(ctx)
+        oplus._patch_a52sxq_usb_init(ctx)
+        oplus._patch_a52sxq_carrier_config(ctx)
+        huawei.apply_magicos_a52sxq_patches(ctx, permissive=permissive)
     else:
         # oplus.patch merges every my_*/build.prop into system/system/build.prop
         # (stripping conflicting ro.product.*/ro.zygote keys) and patches the
@@ -673,7 +713,7 @@ def apply_a52sxq_patches(
                 log(f"Bundled {apk}")
 
     # 5b. Default launcher dock: phone, SMS, Chrome, Aperture (Oplus only).
-    if ctx.rom_type not in ("hyperos", "miui"):
+    if ctx.rom_type not in ("hyperos", "miui", *HONOR_ROM_TYPES):
         _patch_a52sxq_launcher_dock(stage_system, log)
 
     # 6. Verified ROM-specific + a52sxq properties.
@@ -707,6 +747,24 @@ def apply_a52sxq_patches(
                         "ro.miui.product.home=com.mi.android.globallauncher"
                     )
         prop_lines.append("persist.sys.usb.config=adb")
+    elif ctx.rom_type in HONOR_ROM_TYPES:
+        system_prop = os.path.join(DEVICE_DIR, "system.prop")
+        if os.path.isfile(system_prop):
+            oplus_only = (
+                "oplus",
+                "horae",
+                "midasd",
+                "osense",
+                "oguard",
+                "unirender",
+                "altair",
+            )
+            with open(system_prop) as f:
+                for line in f.read().splitlines():
+                    if any(token in line.lower() for token in oplus_only):
+                        continue
+                    prop_lines.append(line)
+        prop_lines.append("persist.sys.usb.config=adb")
     else:
         system_prop = os.path.join(DEVICE_DIR, "system.prop")
         if os.path.isfile(system_prop):
@@ -716,6 +774,20 @@ def apply_a52sxq_patches(
             "persist.sys.usb.config=adb",
             "ro.separate.soft=24924",
             "persist.sys.oplus.roundcorner.disable=1",
+        ]
+    if ctx.is_64bit_only:
+        pipeline.add_64bit_props(ctx)
+        protected_64bit_keys = (
+            "dalvik.vm.dex2oat64.enabled",
+            "ro.zygote",
+            "ro.product.cpu.abilist",
+            "ro.product.cpu.abilist32",
+            "ro.product.cpu.abilist64",
+        )
+        prop_lines = [
+            line
+            for line in prop_lines
+            if line.strip().split("=", 1)[0] not in protected_64bit_keys
         ]
     if release:
         # later lines win in _append_props_dedup: default to file transfer
@@ -938,7 +1010,7 @@ def build_partition_images(
     if os.path.isdir(mi_ext_dir):
         part_dirs["mi_ext"] = mi_ext_dir
     for name in os.listdir(stage_system):
-        if name.startswith("my_") and os.path.isdir(
+        if (name.startswith("my_") or name in HONOR_FOLDED_PARTITIONS) and os.path.isdir(
             os.path.join(stage_system, name)
         ):
             part_dirs[name] = os.path.join(stage_system, name)
@@ -954,7 +1026,11 @@ def build_partition_images(
     merged_labels: dict = {}
     if system_labels:
         merged_labels.update(_load_labels(system_labels) or {})
-    folded = [(name, "/" + name) for name in sorted(part_dirs) if name.startswith("my_")]
+    folded = [
+        (name, "/" + name)
+        for name in sorted(part_dirs)
+        if name.startswith("my_") or name in HONOR_FOLDED_PARTITIONS
+    ]
     if "mi_ext" in part_dirs:
         folded.append(("mi_ext", "/mi_ext"))
     for part, prefix in [("system_ext", "/system/system_ext")] + folded:
@@ -1109,21 +1185,63 @@ def _physical_write_failure(part: str) -> str:
     return f'abort "{part}.img write failed"'
 
 
+def _magicos_version(display_id: str, magicos_version: str = "") -> str:
+    source = (magicos_version or display_id or "").strip()
+    match = re.search(r"\d+(?:\.\d+)+", source)
+    return match.group(0) if match else "11"
+
+
+def _sanitize_donor_tag(value: str) -> str:
+    tag = re.sub(r"[^A-Za-z0-9-]+", "-", (value or "").strip())
+    return re.sub(r"-+", "-", tag).strip("-")
+
+
+def _honor_donor_tag(
+    display_id: str, magicos_version: str, donor_model: str
+) -> str:
+    for value in (magicos_version, display_id):
+        match = re.match(r"^([A-Z0-9]+)-", (value or "").strip())
+        if match:
+            return match.group(1)
+    return _sanitize_donor_tag(donor_model)
+
+
 def _default_output_zip(
     display_id: str,
     date_str: str | None = None,
     *,
     rom_type: str = "coloros",
     hyperos_version: str = "",
+    magicos_version: str = "",
+    donor_model: str = "",
+    dsu: bool = False,
 ) -> str:
     if date_str is None:
         date_str = time.strftime("%Y%m%d")
+    date_part = f"DSU-{date_str}" if dsu else date_str
+    donor_part = ""
+    if rom_type in HONOR_ROM_TYPES:
+        names = {"magicos": "MagicOS", "harmonyos": "HarmonyOS"}
+        name = names.get(rom_type, "EMUI")
+        ver = _magicos_version(display_id, magicos_version)
+        donor = _honor_donor_tag(display_id, magicos_version, donor_model)
+        donor_part = f"-{donor}" if donor else ""
+        return os.path.join(
+            "out", f"{name}-{ver}{donor_part}-a52sxq-{date_part}.zip"
+        )
     if rom_type in ("hyperos", "miui"):
         ver = (hyperos_version or "4").removeprefix("OS")
-        return os.path.join("out", f"HyperOS-{ver}-a52sxq-{date_str}.zip")
+        donor = _sanitize_donor_tag(donor_model)
+        donor_part = f"-{donor}" if donor else ""
+        return os.path.join(
+            "out", f"HyperOS-{ver}{donor_part}-a52sxq-{date_part}.zip"
+        )
     mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
     ver = mo.group(2) if mo else "17"
-    return os.path.join("out", f"ColorOS-{ver}-a52sxq-{date_str}.zip")
+    donor_part = f"-{mo.group(1)}" if mo else ""
+    return os.path.join(
+        "out", f"ColorOS-{ver}{donor_part}-a52sxq-{date_part}.zip"
+    )
 
 
 def _coloros_header(display_id: str) -> tuple[str, str]:
@@ -1146,8 +1264,18 @@ def _installer_header(
     *,
     rom_type: str = "coloros",
     hyperos_version: str = "",
+    magicos_version: str = "",
     donor_model: str = "",
 ) -> tuple[str, str]:
+    if rom_type in HONOR_ROM_TYPES:
+        names = {"magicos": "MagicOS", "harmonyos": "HarmonyOS"}
+        name = names.get(rom_type, "EMUI")
+        ver = _magicos_version(display_id, magicos_version)
+        donor = donor_model or display_id or f"Honor {name} donor firmware"
+        return (
+            f"{name} {ver} for Galaxy A52s 5G (a52sxq) by quxng",
+            f"Ported from Honor {name} ({donor})",
+        )
     if rom_type in ("hyperos", "miui"):
         ver = (hyperos_version or "4").removeprefix("OS")
         donor = donor_model or display_id or "Xiaomi donor firmware"
@@ -1169,6 +1297,7 @@ def render_update_binary(
     display_id: str = "",
     rom_type: str = "coloros",
     hyperos_version: str = "",
+    magicos_version: str = "",
     donor_model: str = "",
 ) -> str:
     """Renders the POSIX sh TWRP update-binary. Independently testable.
@@ -1219,6 +1348,7 @@ fi
         display_id,
         rom_type=rom_type,
         hyperos_version=hyperos_version,
+        magicos_version=magicos_version,
         donor_model=donor_model,
     )
     return f"""#!/sbin/sh
@@ -1397,6 +1527,32 @@ def repack_twrp_zip(
     return output_zip
 
 
+def build_dsu_zip(
+    system_img: str,
+    product_img: str,
+    output_zip: str,
+    log=default_log,
+) -> str:
+    """Packages the root-level system/product pair consumed by DSU Sideloader."""
+    os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
+    log(f"Packaging DSU zip {output_zip}")
+    with zipfile.ZipFile(
+        output_zip,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+        allowZip64=True,
+        compresslevel=ZIP_DEFLATE_LEVEL,
+    ) as z:
+        for path, arcname in (
+            (system_img, "system.img"),
+            (product_img, "product.img"),
+        ):
+            z.write(path, arcname, compress_type=zipfile.ZIP_DEFLATED)
+    size_mb = os.path.getsize(output_zip) // (1024 * 1024)
+    log(f"Created DSU zip {output_zip} ({size_mb} MB)")
+    return output_zip
+
+
 def build_twrp_zip(
     system_img: str,
     product_img: str,
@@ -1479,6 +1635,7 @@ def build_twrp_zip(
         extra_info.get("display_id", ""),
         rom_type=extra_info.get("rom_type", "coloros"),
         hyperos_version=extra_info.get("hyperos_version", ""),
+        magicos_version=extra_info.get("magicos_version", ""),
         donor_model=extra_info.get("donor_model", ""),
     )
     updater_script = (
@@ -1529,6 +1686,7 @@ def build_twrp_zip(
                 display_id=(extra_info or {}).get("display_id", ""),
                 rom_type=(extra_info or {}).get("rom_type", "coloros"),
                 hyperos_version=(extra_info or {}).get("hyperos_version", ""),
+                magicos_version=(extra_info or {}).get("magicos_version", ""),
                 donor_model=(extra_info or {}).get("donor_model", ""),
             )
         )
@@ -1554,6 +1712,7 @@ def build_twrp_zip(
             display_id=(extra_info or {}).get("display_id", ""),
             rom_type=(extra_info or {}).get("rom_type", "coloros"),
             hyperos_version=(extra_info or {}).get("hyperos_version", ""),
+            magicos_version=(extra_info or {}).get("magicos_version", ""),
             donor_model=(extra_info or {}).get("donor_model", ""),
         )
         assert len(update_binary) == binary_len, (
@@ -1719,6 +1878,11 @@ def main(argv=None) -> int:
         help="disable all debloating",
     )
     parser.add_argument(
+        "--dsu",
+        action="store_true",
+        help="output a DSU Sideloader zip containing only system.img and product.img",
+    )
+    parser.add_argument(
         "--release",
         action="store_true",
         help="public build: ADB off by default (MTP), no debug props; "
@@ -1731,7 +1895,9 @@ def main(argv=None) -> int:
         parser.error("--bundle and --no-bundle are mutually exclusive")
     if args.bundle and not os.path.isdir(args.bundle):
         parser.error(f"--bundle: {args.bundle} is not a directory")
-    if not args.bundle and not args.no_bundle:
+    if args.dsu:
+        args.bundle = None
+    if not args.dsu and not args.bundle and not args.no_bundle:
         if os.path.isdir(DEFAULT_BUNDLE_DIR):
             args.bundle = DEFAULT_BUNDLE_DIR
         else:
@@ -1739,7 +1905,7 @@ def main(argv=None) -> int:
                 f"No {DEFAULT_BUNDLE_DIR}: building without bundled "
                 "vendor/odm/boot images (installed ones are kept)"
             )
-    if args.bundle:
+    if not args.dsu and args.bundle:
         default_log(f"Bundling partition images from {args.bundle}")
 
     if args.repack_from:
@@ -1803,11 +1969,20 @@ def main(argv=None) -> int:
                     extra.setdefault("fingerprint", line.strip().split("=", 1)[1])
                 elif line.startswith("ro.mi.os.version.incremental="):
                     extra["hyperos_version"] = line.strip().split("=", 1)[1]
+                elif line.startswith("ro.comp.hl.product_base_version="):
+                    extra["magicos_version"] = line.strip().split("=", 1)[1]
     if extra.get("hyperos_version") or os.path.isdir(
         os.path.join(stage_system, "mi_ext")
     ):
         extra["rom_type"] = "hyperos"
         extra.setdefault("hyperos_version", "")
+    if extra.get("magicos_version") or any(
+        os.path.isdir(os.path.join(stage_system, name))
+        for name in ("product_h", "hw_product")
+    ):
+        extra["rom_type"] = "magicos"
+        extra.setdefault("magicos_version", "")
+        extra.setdefault("donor_model", extra.get("magicos_version", ""))
     miui_version = ""
     product_prop = os.path.join(stage_product, "etc", "build.prop")
     if os.path.isfile(product_prop):
@@ -1819,26 +1994,37 @@ def main(argv=None) -> int:
                     miui_version = line.strip().split("=", 1)[1]
                 elif line.startswith("ro.product.build.fingerprint="):
                     extra.setdefault("fingerprint", line.strip().split("=", 1)[1])
+    if extra.get("rom_type") in HONOR_ROM_TYPES and re.match(
+        r"^[A-Z0-9]+-", extra.get("magicos_version", "")
+    ):
+        extra["donor_model"] = extra["magicos_version"]
     if "rom_type" not in extra and miui_version:
         extra["rom_type"] = "miui"
     output_zip = args.output or _default_output_zip(
         extra.get("display_id", ""),
         rom_type=extra.get("rom_type", "coloros"),
         hyperos_version=extra.get("hyperos_version", ""),
+        magicos_version=extra.get("magicos_version", ""),
+        donor_model=extra.get("donor_model", ""),
+        dsu=args.dsu,
     )
     os.makedirs(os.path.dirname(output_zip) or ".", exist_ok=True)
-    build_twrp_zip(
-        system_img,
-        product_img,
-        output_zip,
-        system_fs=args.fs,
-        source_name=os.path.basename(str(args.firmware)),
-        extra_info=extra,
-        allow_oversize=args.allow_oversize,
-        bundle_dir=args.bundle,
-        log=log,
-    )
-    timer.mark("build_twrp_zip")
+    if args.dsu:
+        build_dsu_zip(system_img, product_img, output_zip, log=log)
+        timer.mark("build_dsu_zip")
+    else:
+        build_twrp_zip(
+            system_img,
+            product_img,
+            output_zip,
+            system_fs=args.fs,
+            source_name=os.path.basename(str(args.firmware)),
+            extra_info=extra,
+            allow_oversize=args.allow_oversize,
+            bundle_dir=args.bundle,
+            log=log,
+        )
+        timer.mark("build_twrp_zip")
     if not args.keep_work:
         shutil.rmtree(os.path.join(args.work_dir, "stage"), ignore_errors=True)
         shutil.rmtree(images_dir, ignore_errors=True)

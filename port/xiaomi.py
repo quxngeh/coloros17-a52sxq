@@ -382,7 +382,7 @@ def _edit_hysteresis(out_dir: str) -> bool:
 
 
 def patch_frameworks(ctx: PatchContext) -> None:
-    if ctx.rom_type not in ("miui", "hyperos"):
+    if ctx.rom_type not in ("miui", "hyperos", "magicos", "harmonyos", "emui"):
         return
 
     system_ext = ctx.partition_dirs.get("system_ext")
