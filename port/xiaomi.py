@@ -69,13 +69,15 @@ def patch(ctx: PatchContext, *, device_features_dir: str | None = None) -> None:
     mi_ext = ctx.partition_dirs.get("mi_ext")
     if mi_ext:
         mi_product = os.path.join(mi_ext, "product")
-        if os.path.isdir(mi_product):
+        if os.path.isdir(mi_product) and not os.path.islink(mi_product):
             fsops.cp_r(os.path.join(mi_product, "*"), product)
+            fsops.rmrf(mi_product)
+            os.symlink("/product", mi_product)
         mi_system = os.path.join(mi_ext, "system")
-        if os.path.isdir(mi_system):
+        if os.path.isdir(mi_system) and not os.path.islink(mi_system):
             fsops.cp_r(os.path.join(mi_system, "*"), system)
-        fsops.rmrf(os.path.join(mi_ext, "system", "*"))
-        fsops.rmrf(os.path.join(mi_ext, "product", "*"))
+            fsops.rmrf(mi_system)
+            os.symlink("/system", mi_system)
 
         mi_build_prop = os.path.join(mi_ext, "etc", "build.prop")
         system_build_prop = os.path.join(system, "build.prop")

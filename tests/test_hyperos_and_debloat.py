@@ -115,8 +115,10 @@ def test_xiaomi_patch_merges_mi_ext_and_device_features(tmp_path):
     assert not (product / "etc" / "permissions" / "split-permissions-google.xml").exists()
     assert (product / "app" / "MiApp" / "MiApp.apk").read_text() == "apk"
     assert (system / "lib64" / "libmi.so").read_text() == "lib"
-    assert not (mi_ext / "product" / "app").exists()
-    assert not (mi_ext / "system" / "lib64").exists()
+    assert (mi_ext / "product").is_symlink()
+    assert os.readlink(mi_ext / "product") == "/product"
+    assert (mi_ext / "system").is_symlink()
+    assert os.readlink(mi_ext / "system") == "/system"
     assert "ro.mi.os.version.incremental=OS4.1.2.3.ABC" in (
         system / "build.prop"
     ).read_text()
