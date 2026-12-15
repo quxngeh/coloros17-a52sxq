@@ -1,0 +1,13 @@
+# OriginOS a52sxq first-boot defaults
+
+# Kernel 5.4 BPF compatibility (tethering APEX helpers are staged separately)
+ro.bpf.kver_override=5.10.239
+
+# Never fall back to software GLES on the Adreno 642L
+persist.sys.force_sw_gles=0
+
+# Enable Qualcomm hardware Codec2 where the stock vendor HAL supports it
+debug.stagefright.ccodec=4
+
+# First-boot USB debugging; release builds override this to MTP.
+persist.sys.usb.config=adb

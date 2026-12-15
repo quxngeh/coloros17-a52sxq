@@ -1,0 +1,58 @@
+# OriginOS / Funtouch debloat list. Blank lines and comments are ignored.
+# Paths are partition-relative; shell-style globs are supported.
+#
+# The /system/custom layer is optional Vivo application content. Removing it
+# does not touch BBKLauncher2, SystemUI, Settings, JoviIme,
+# PermissionController, framework libraries or core telephony packages.
+system/custom/app/*
+system/custom/priv-app/*
+
+# Large device-specific or optional applications. VivoCamera is tied to the
+# PD2425 camera stack and cannot drive Samsung's camera HAL on a52sxq.
+system/app/VivoCamera
+system/app/AlphaCamera
+system/priv-app/VivoBrowser
+system/app/VivoGptAgent
+system/priv-app/AiAgent
+system/app/AIService
+system/app/HybridPlatform
+system/app/VisionAid
+system/app/GameCube
+system/app/GameLib
+system/app/GameKit
+system/app/vivogamespace
+system/app/VivoAssistant
+system/app/VoiceWakeup
+system/app/VoiceRecognition
+system/app/AiWidgetGenerate
+
+# Donor OTA, logging, diagnostics and online-service components.
+system/app/Updater
+system/app/COTA
+system/app/BBKLOG
+system/app/NetworkState
+system/app/NetworkImprove
+system/app/uvit
+system/app/DR
+system/app/SmartService
+system/app/vivoDemoVideo
+system/app/FindPhone
+system/app/VivoUnionApk
+system/app/BBKAppStore
+system/app/BBKCloud
+system/app/GlobalSearch
+system/app/Favorite
+system/app/HiBoard
+system/app/MagazineService
+system/app/vivoPay
+system/app/VivoTws
+system/app/UpnpServer
+system/app/vibrator4d
+system/app/SuperCard
+system/app/FuelSummary
+system/app/DefaultPlayer
+system/priv-app/PcSuite
+system/priv-app/VivoBackupRestore
+system/priv-app/VivoShare
+system/priv-app/ConnectCenter
+system/priv-app/SmartAnswer
