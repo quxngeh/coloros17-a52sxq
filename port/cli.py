@@ -319,6 +319,28 @@ def _patch_a52sxq_launcher_dock(stage_system: str, log=default_log) -> bool:
     return patched
 
 
+def _install_phonesky(
+    stage_system: str, stage_product: str, rom_type: str, log=default_log
+) -> bool:
+    if rom_type in HONOR_ROM_TYPES:
+        return False
+    phonesky = os.path.join(STOCK_DIR, "gms", "Phonesky.apk")
+    if not os.path.isfile(phonesky):
+        return False
+    if os.path.isdir(os.path.join(stage_system, "my_product")):
+        target = os.path.join(
+            stage_system, "my_product", "priv-app", "Phonesky", "Phonesky.apk"
+        )
+    else:
+        target = os.path.join(
+            stage_product, "priv-app", "Phonesky", "Phonesky.apk"
+        )
+    fsops.copy_file(phonesky, target)
+    os.chmod(target, 0o644)
+    log("Bundled Google Play Store (Phonesky.apk)")
+    return True
+
+
 def apply_a52sxq_patches(
     partition_dirs: dict[str, str],
     work_dir: str,
@@ -668,19 +690,8 @@ def apply_a52sxq_patches(
 
     # 4b. Real Google Play Store (replaces the GooglePlayServicesUpdater stub;
     # com.android.vending is already in privapp-permissions-google-product.xml).
-    phonesky = os.path.join(STOCK_DIR, "gms", "Phonesky.apk")
-    if os.path.isfile(phonesky):
-        if os.path.isdir(os.path.join(stage_system, "my_product")):
-            target = os.path.join(
-                stage_system, "my_product", "priv-app", "Phonesky", "Phonesky.apk"
-            )
-        else:
-            target = os.path.join(
-                stage_product, "priv-app", "Phonesky", "Phonesky.apk"
-            )
-        fsops.copy_file(phonesky, target)
-        os.chmod(target, 0o644)
-        log("Bundled Google Play Store (Phonesky.apk)")
+    # Honor already supplies Phonesky in preas/priv-app.
+    _install_phonesky(stage_system, stage_product, ctx.rom_type, log)
 
     # 4c. Preinstalled Google apps (regular, non-privileged): Gboard is the
     # default IME (boot-setup.sh runs ime enable/set), Chrome the default

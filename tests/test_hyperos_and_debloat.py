@@ -460,6 +460,7 @@ def test_cli_debloat_args_and_output_naming(monkeypatch, tmp_path):
     rc = cli.main([
         "firmware.zip",
         str(out),
+        "--work-dir", str(tmp_path / "work"),
         "--no-bundle",
         "--debloat-file",
         "custom.txt",

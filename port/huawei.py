@@ -1,9 +1,14 @@
 """Huawei/Honor EMUI, HarmonyOS and MagicOS vendor support."""
 
+import glob
 import os
 import re
+import shutil
 import struct
 import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 
 from port.core import binary, fsops
 from port.core.context import PatchContext
@@ -73,6 +78,17 @@ def patch(ctx: PatchContext) -> None:
                 target = os.path.join(system, subdir)
                 fsops.mkdirp(target)
                 fsops.move(os.path.join(source, "*"), target)
+        apex_source = os.path.join(preas, "apex")
+        if os.path.isdir(apex_source):
+            apex_target = os.path.join(system, "apex")
+            fsops.mkdirp(apex_target)
+            fsops.move(os.path.join(apex_source, "*.apex"), apex_target)
+        overlay_source = os.path.join(preas, "oversea", "overlay")
+        product = ctx.partition_dirs.get("product")
+        if product and os.path.isdir(overlay_source):
+            overlay_target = os.path.join(product, "overlay")
+            fsops.mkdirp(overlay_target)
+            fsops.copy_into(overlay_source, overlay_target, clobber=False)
 
     h_product = ctx.partition_dirs.get("hw_product") or ctx.partition_dirs.get(
         "product_h"
@@ -113,6 +129,24 @@ def patch(ctx: PatchContext) -> None:
                 )
                 _append_filtered_prop(region_local_prop_path, system_build_prop)
 
+            gallery_source = os.path.join(region_dir, "app", "Gallery2")
+            if os.path.isdir(gallery_source):
+                gallery_target = os.path.join(system, "priv-app", "Gallery2")
+                fsops.rmrf(gallery_target)
+                fsops.move(gallery_source, gallery_target)
+
+            permissions_source = os.path.join(region_dir, "permissions")
+            if os.path.isdir(permissions_source):
+                permissions_target = os.path.join(system, "etc", "permissions")
+                fsops.mkdirp(permissions_target)
+                for permission in glob.glob(
+                    os.path.join(permissions_source, "privapp-permissions*.xml")
+                ):
+                    fsops.copy_file(
+                        permission,
+                        os.path.join(permissions_target, os.path.basename(permission)),
+                    )
+
             system_region_folder = None
             for base in ("emui", "magic"):
                 possible_path = os.path.join(system, base, region)
@@ -126,7 +160,7 @@ def patch(ctx: PatchContext) -> None:
                     if os.path.isdir(source):
                         target = os.path.join(system_region_folder, subdir)
                         fsops.mkdirp(target)
-                        fsops.move(os.path.join(source, "*"), target)
+                        fsops.copy_into(source, target)
 
     for oem_name in ("hw_oem", "hn_oem"):
         oem_folder = os.path.join(h_product, oem_name)
@@ -376,9 +410,515 @@ def _install_cppreopt_noop(ctx: PatchContext) -> None:
         stream.write(
             "on property:sys.cppreopt=requested\n"
             "    setprop sys.cppreopt finished\n"
+            "\n"
+            "on property:gsm.sim.operator.numeric=*\n"
+            "    exec - root root -- /system/system_ext/bin/a52sxq-magicos-opkey.sh\n"
+            "\n"
+            "on property:sys.boot_completed=1\n"
+            "    exec - root root -- /system/system_ext/bin/a52sxq-magicos-opkey.sh\n"
+            "    exec - root root -- /system/bin/settings put global assisted_gps_enabled 1\n"
+            "    exec - root root -- /system/bin/service call SurfaceFlinger 1035 i32 0\n"
+            "    exec - root root -- /system/bin/settings put system peak_refresh_rate 120.0\n"
+            "    exec - root root -- /system/bin/settings put system min_refresh_rate 120.0\n"
+            "    exec - root root -- /system/bin/settings put system animationBlurrySwitch 1\n"
         )
     os.chmod(target, 0o644)
     ctx.log("Installed MagicOS sys.cppreopt completion trigger")
+
+
+_MAGICOS_OPKEY_SCRIPT = """#!/system/bin/sh
+nums="$(getprop gsm.sim.operator.numeric)"
+[ -z "$nums" ] && exit 0
+slot0="${nums%%,*}"
+slot1=""
+case "$nums" in
+  *,*) slot1="${nums#*,}"; slot1="${slot1%%,*}" ;;
+esac
+if [ -n "$slot0" ] && [ "$slot0" != "$(getprop persist.sys.opkey0)" ]; then
+  setprop persist.sys.opkey0 "$slot0"
+fi
+if [ -n "$slot1" ] && [ "$slot1" != "$(getprop persist.sys.opkey1)" ]; then
+  setprop persist.sys.opkey1 "$slot1"
+fi
+"""
+
+
+def _candidate_partition_dirs(ctx: PatchContext, name: str) -> list[str]:
+    candidates = []
+    direct = ctx.partition_dirs.get(name)
+    if direct:
+        candidates.append(direct)
+    system_root = ctx.system_root()
+    candidates.append(os.path.join(system_root, name))
+    candidates.append(os.path.join(os.path.dirname(system_root), name))
+    result = []
+    for path in candidates:
+        if path not in result and os.path.isdir(path):
+            result.append(path)
+    return result
+
+
+def _run_overlay_tool(command: list[str]) -> None:
+    subprocess.run(
+        command,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _apktool_command() -> list[str] | None:
+    apktool = shutil.which("apktool")
+    if apktool:
+        return [apktool]
+    java = shutil.which("java")
+    jar = os.path.join(REPO_ROOT, "prebuilts", "apktool", "apktool.jar")
+    if java and os.path.isfile(jar):
+        return [java, "-jar", jar]
+    return None
+
+
+def _write_magicos_overlay_project(project_dir: str, include_wallpaper: bool) -> None:
+    os.makedirs(os.path.join(project_dir, "res", "values"), exist_ok=True)
+    os.makedirs(os.path.join(project_dir, "res", "drawable-nodpi"), exist_ok=True)
+    with open(os.path.join(project_dir, "apktool.yml"), "w", encoding="utf-8") as stream:
+        stream.write(
+            "version: 3.0.3\n"
+            "apkFileName: A52sxqMagicOSOverlay.apk\n"
+            "usesFramework:\n"
+            "  ids:\n"
+            "  - 1\n"
+            "sdkInfo:\n"
+            "  minSdkVersion: 29\n"
+            "  targetSdkVersion: 29\n"
+            "resourcesInfo:\n"
+            "  packageId: 127\n"
+            "doNotCompress:\n"
+            "- arsc\n"
+        )
+    with open(os.path.join(project_dir, "AndroidManifest.xml"), "w", encoding="utf-8") as stream:
+        stream.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<manifest android:compileSdkVersion="37" android:compileSdkVersionCodename="17" package="android.frameworkres.overlay.magicos.a52sxq" platformBuildVersionCode="37" platformBuildVersionName="17"\n'
+            '  xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <application android:hasCode="false" android:extractNativeLibs="false" />\n'
+            '    <overlay android:priority="9998" android:targetPackage="android" android:isStatic="true" android:requiredSystemPropertyName="ro.product.vendor.device" android:requiredSystemPropertyValue="a52sxq" />\n'
+            '</manifest>\n'
+        )
+    with open(os.path.join(project_dir, "res", "values", "strings.xml"), "w", encoding="utf-8") as stream:
+        stream.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<resources>\n'
+            '    <string name="config_icon_mask">M50,0 C10,0 0,10 0,50 0,90 10,100 50,100 90,100 100,90 100,50 100,10 90,0 50,0 Z</string>\n'
+            '</resources>\n'
+        )
+    with open(os.path.join(project_dir, "res", "values", "integers.xml"), "w", encoding="utf-8") as stream:
+        stream.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<resources>\n'
+            '    <integer name="config_defaultRefreshRate">120</integer>\n'
+            '    <integer name="config_defaultPeakRefreshRate">120</integer>\n'
+            '</resources>\n'
+        )
+    if not include_wallpaper:
+        shutil.rmtree(os.path.join(project_dir, "res", "drawable-nodpi"), ignore_errors=True)
+
+
+def _magicos_theme_archives(ctx: PatchContext) -> list[str]:
+    archives = []
+    for product_h in _candidate_partition_dirs(ctx, "product_h") + _candidate_partition_dirs(ctx, "hw_product"):
+        exact = os.path.join(
+            product_h, "region_comm", "oversea", "themes", "LiquidGold.hwt"
+        )
+        if os.path.isfile(exact):
+            archives.append(exact)
+        pattern = os.path.join(product_h, "**", "themes", "*.hwt")
+        archives.extend(sorted(glob.glob(pattern, recursive=True)))
+    result = []
+    for path in archives:
+        if path not in result:
+            result.append(path)
+    return result
+
+
+def _extract_magicos_wallpaper(ctx: PatchContext, target: str) -> bool:
+    for archive_path in _magicos_theme_archives(ctx):
+        try:
+            with zipfile.ZipFile(archive_path) as archive:
+                names = archive.namelist()
+                name = "wallpaper/home_wallpaper_0.jpg"
+                if name not in names:
+                    name = next(
+                        (
+                            item
+                            for item in names
+                            if item.startswith("wallpaper/home_wallpaper_0.")
+                        ),
+                        "",
+                    )
+                if not name:
+                    continue
+                data = archive.read(name)
+        except (OSError, zipfile.BadZipFile):
+            continue
+
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        raw = target + ".input"
+        with open(raw, "wb") as stream:
+            stream.write(data)
+        sips = shutil.which("sips")
+        if sips:
+            result = subprocess.run(
+                [sips, "-s", "format", "png", "-Z", "2400", raw, "--out", target],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if result.returncode == 0 and os.path.isfile(target):
+                os.remove(raw)
+                return True
+        os.replace(raw, target)
+        return True
+    return False
+
+
+def _zipalign_apk(src: str, dst: str, alignment: int = 4) -> None:
+    with zipfile.ZipFile(src) as zin, open(dst, "wb") as raw:
+        with zipfile.ZipFile(raw, "w") as zout:
+            for info in zin.infolist():
+                replacement = zipfile.ZipInfo(info.filename, info.date_time)
+                replacement.compress_type = (
+                    zipfile.ZIP_STORED if info.filename == "resources.arsc"
+                    else info.compress_type
+                )
+                replacement.comment = info.comment
+                replacement.extra = info.extra
+                replacement.internal_attr = info.internal_attr
+                replacement.external_attr = info.external_attr
+                replacement.create_system = info.create_system
+                if replacement.compress_type == zipfile.ZIP_STORED:
+                    name_len = len(info.filename.encode("utf-8"))
+                    base = raw.tell() + 30 + name_len + len(replacement.extra)
+                    padding_size = next(
+                        size
+                        for size in range(4, 8)
+                        if (base + size) % alignment == 0
+                    )
+                    payload_size = padding_size - 4
+                    replacement.extra += (
+                        struct.pack("<HH", 0xFFFF, payload_size)
+                        + b"\0" * payload_size
+                    )
+                zout.writestr(replacement, zin.read(info.filename))
+            zout.comment = zin.comment
+
+
+def _sign_magicos_overlay(apk: str, work_dir: str) -> None:
+    keytool = shutil.which("keytool")
+    jarsigner = shutil.which("jarsigner")
+    if not keytool or not jarsigner:
+        raise FileNotFoundError("keytool or jarsigner not found in PATH")
+    keystore = os.path.join(work_dir, "a52sxq-overlay.p12")
+    password = "android"
+    _run_overlay_tool(
+        [
+            keytool,
+            "-genkeypair",
+            "-alias",
+            "a52sxq-overlay",
+            "-keyalg",
+            "RSA",
+            "-keysize",
+            "2048",
+            "-validity",
+            "3650",
+            "-storetype",
+            "PKCS12",
+            "-keystore",
+            keystore,
+            "-storepass",
+            password,
+            "-keypass",
+            password,
+            "-dname",
+            "CN=Android",
+        ]
+    )
+    _run_overlay_tool(
+        [
+            jarsigner,
+            "-keystore",
+            keystore,
+            "-storepass",
+            password,
+            "-keypass",
+            password,
+            "-sigalg",
+            "SHA256withRSA",
+            "-digestalg",
+            "SHA-256",
+            apk,
+            "a52sxq-overlay",
+        ]
+    )
+
+
+def _install_magicos_a52sxq_overlay(ctx: PatchContext) -> bool:
+    product = ctx.partition_dirs.get("product")
+    if not product or not os.path.isdir(product):
+        return False
+    apktool = _apktool_command()
+    if not apktool or not shutil.which("keytool") or not shutil.which("jarsigner"):
+        ctx.log("WARNING: apktool/keytool/jarsigner unavailable; MagicOS overlay not installed")
+        return False
+
+    target = os.path.join(product, "overlay", "A52sxqMagicOSOverlay.apk")
+    try:
+        with tempfile.TemporaryDirectory(prefix="a52sxq-magicos-overlay-") as work:
+            project = os.path.join(work, "project")
+            wallpaper = os.path.join(
+                project, "res", "drawable-nodpi", "default_wallpaper.png"
+            )
+            os.makedirs(os.path.dirname(wallpaper), exist_ok=True)
+            has_wallpaper = _extract_magicos_wallpaper(ctx, wallpaper)
+            if not has_wallpaper:
+                ctx.log("WARNING: Honor LiquidGold wallpaper not found; overlay will omit it")
+            _write_magicos_overlay_project(project, has_wallpaper)
+            unsigned = os.path.join(work, "A52sxqMagicOSOverlay.apk")
+            _run_overlay_tool([*apktool, "b", "-f", "-o", unsigned, project])
+            _sign_magicos_overlay(unsigned, work)
+            aligned = os.path.join(work, "A52sxqMagicOSOverlay-aligned.apk")
+            _zipalign_apk(unsigned, aligned)
+            fsops.copy_file(aligned, target)
+            os.chmod(target, 0o644)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        ctx.log(f"WARNING: failed to build MagicOS overlay: {exc}")
+        return False
+    ctx.log("Installed A52sxqMagicOSOverlay.apk (Honor wallpaper, hihonor LBS, 120 Hz)")
+    return True
+
+
+def _install_magicos_apns_and_opkey(ctx: PatchContext) -> bool:
+    product = ctx.partition_dirs.get("product")
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not product or not system_ext:
+        return False
+
+    xml_paths = []
+    for cust in _candidate_partition_dirs(ctx, "cust"):
+        xml_paths.extend(
+            sorted(
+                glob.glob(
+                    os.path.join(cust, "global", "carrier", "*", "xml", "apns-conf.xml")
+                )
+            )
+        )
+    xml_paths = sorted(set(xml_paths))
+    if not xml_paths:
+        return False
+
+    entries = []
+    seen = set()
+    for path in xml_paths:
+        try:
+            root = ET.parse(path).getroot()
+        except (OSError, ET.ParseError) as exc:
+            ctx.log(f"WARNING: skipped unreadable carrier APN file {path}: {exc}")
+            continue
+        for apn in root.findall(".//apn"):
+            attrs = dict(apn.attrib)
+            mcc = attrs.get("mcc", "")
+            mnc = attrs.get("mnc", "")
+            default_opkey = mcc + mnc
+            original_opkey = attrs.get("opKey")
+            variants = []
+            if original_opkey:
+                variants.append(attrs)
+                if original_opkey != default_opkey:
+                    default_attrs = dict(attrs)
+                    default_attrs["opKey"] = default_opkey
+                    variants.append(default_attrs)
+            else:
+                attrs["opKey"] = default_opkey
+                variants.append(attrs)
+            for item in variants:
+                key = (
+                    item.get("mcc", ""),
+                    item.get("mnc", ""),
+                    item.get("apn", ""),
+                    item.get("type", ""),
+                    item.get("opKey", ""),
+                )
+                if key not in seen:
+                    seen.add(key)
+                    entries.append(item)
+
+    out_root = ET.Element("apns", {"version": "8"})
+    for attrs in entries:
+        ET.SubElement(out_root, "apn", attrs)
+    ET.indent(out_root, space="  ")
+    tree = ET.ElementTree(out_root)
+    targets = (
+        os.path.join(product, "etc", "apns-conf.xml"),
+        os.path.join(ctx.system_root(), "etc", "apns-conf.xml"),
+    )
+    for target in targets:
+        fsops.mkdirp(os.path.dirname(target))
+        tree.write(
+            target, encoding="utf-8", xml_declaration=True, short_empty_elements=True
+        )
+        os.chmod(target, 0o644)
+
+    script = os.path.join(system_ext, "bin", "a52sxq-magicos-opkey.sh")
+    fsops.mkdirp(os.path.dirname(script))
+    with open(script, "w", encoding="utf-8") as stream:
+        stream.write(_MAGICOS_OPKEY_SCRIPT)
+    os.chmod(script, 0o755)
+    ctx.log(
+        f"Installed merged MagicOS APN database ({len(entries)} entries from {len(xml_paths)} carrier files) and opkey helper"
+    )
+    return True
+
+
+def _patch_wifi_enhance_service_impl_smali(text: str) -> tuple[str, int]:
+    match = re.search(
+        r"\.method public getEnhanceRssi\(\)I\n[\s\S]*?\.end method",
+        text,
+    )
+    if not match:
+        return text, 0
+    method = match.group(0)
+    patched = method.replace(
+        "    const/16 v1, -0x7f\n",
+        "    const/16 v1, -0x7e\n",
+        1,
+    )
+    count = int(patched != method)
+    if not count:
+        return text, 0
+    return text[: match.start()] + patched + text[match.end() :], count
+
+
+def _patch_wifi_signal_smooth_smali(text: str) -> tuple[str, int]:
+    old = (
+        "    iget v1, p0, Lcom/hihonor/server/wifienhance/WifiSignalSmooth;->mLastAvgSig:I\n"
+        "\n"
+        "    return v1\n"
+    )
+    new = (
+        "    const/16 v1, -0x7e\n"
+        "\n"
+        "    return v1\n"
+    )
+    if new in text:
+        return text, 0
+    return text.replace(old, new, 1), int(old in text)
+
+
+def _patch_hn_wifi_enhance(ctx: PatchContext) -> bool:
+    system = ctx.system_root()
+    jar = os.path.join(system, "framework", "hnWifiEnhance.jar")
+    if not os.path.isfile(jar):
+        return False
+    result = {"sites": 0}
+
+    def edit(out_dir: str) -> bool:
+        count = 0
+        patchers = {
+            "WifiSignalSmooth.smali": _patch_wifi_signal_smooth_smali,
+            "WifiEnhanceServiceImpl.smali": _patch_wifi_enhance_service_impl_smali,
+        }
+        for root, _, files in os.walk(out_dir):
+            for name, patcher in patchers.items():
+                if name not in files:
+                    continue
+                path = os.path.join(root, name)
+                with open(path, encoding="utf-8") as stream:
+                    text = stream.read()
+                rewritten, changed = patcher(text)
+                if changed:
+                    with open(path, "w", encoding="utf-8") as stream:
+                        stream.write(rewritten)
+                    count += changed
+        result["sites"] = count
+        return bool(count)
+
+    modified = edit_framework(jar, edit, no_debug_info=True)
+    if modified:
+        framework = os.path.join(system, "framework")
+        for name in ("hnWifiEnhance.art", "hnWifiEnhance.odex", "hnWifiEnhance.vdex"):
+            fsops.rmrf(os.path.join(framework, "oat", "arm64", name))
+        ctx.log(
+            f"Patched hnWifiEnhance.jar null-signal RSSI fallback ({result['sites']} sites); removed stale oat metadata"
+        )
+    return modified
+
+
+def _set_magicos_a52sxq_branding(ctx: PatchContext) -> None:
+    path = os.path.join(ctx.system_root(), "build.prop")
+    if not os.path.isfile(path):
+        return
+    _ensure_trailing_newline(path)
+    for key, value in (
+        ("ro.config.marketing_name", "Galaxy A52s 5G"),
+        ("ro.product.model", "SM-A528B"),
+        ("ro.product.marketname", "Galaxy A52s 5G"),
+        ("nfc.node", "/dev/sec-nfc"),
+        ("msc.launcher.app_wallpaper_anim", "1"),
+        ("msc.launcher.app_launch_return_anim_level", "1"),
+        ("msc.launcher.unlock_animation_level", "1"),
+        ("persist.radio.modem.cap", "0040040500"),
+        ("msc.perf.fas_enable", "0"),
+        ("bluetooth.profile.a2dp.source.enabled", "true"),
+        ("bluetooth.profile.avrcp.target.enabled", "true"),
+        ("bluetooth.profile.hfp.ag.enabled", "true"),
+        ("bluetooth.profile.gatt.enabled", "true"),
+        ("bluetooth.profile.hid.device.enabled", "true"),
+        ("bluetooth.profile.hid.host.enabled", "true"),
+        ("bluetooth.profile.bas.client.enabled", "true"),
+        ("bluetooth.profile.map.server.enabled", "true"),
+        ("bluetooth.profile.opp.enabled", "true"),
+        ("bluetooth.profile.pan.nap.enabled", "true"),
+        ("bluetooth.profile.pan.panu.enabled", "true"),
+        ("bluetooth.profile.pbap.server.enabled", "true"),
+        ("bluetooth.profile.asha.central.enabled", "true"),
+        ("persist.log.tag.VipSchedProxy", "S"),
+        ("persist.log.tag.FASProxy", "S"),
+        ("persist.log.tag.SWAP_KernelInterface", "S"),
+        ("persist.log.tag.FrameAwareSchedJni", "S"),
+        ("persist.log.tag.powergenie_jni", "S"),
+        ("persist.log.tag.CHR_MdlogManager", "S"),
+        ("persist.log.tag.CHR_ProtocolLogManager", "S"),
+    ):
+        if key.startswith("msc.launcher.") or key == "msc.perf.fas_enable":
+            for folder in _candidate_partition_dirs(ctx, "product_h"):
+                local = os.path.join(folder, "etc", "prop", "local.prop")
+                if os.path.isfile(local):
+                    fsops.set_props(local, key, value)
+        if not fsops.set_props(path, key, value):
+            fsops.append_text(path, f"{key}={value}")
+    ctx.log("Set MagicOS branding to Galaxy A52s 5G / SM-A528B")
+
+
+_CODEC2_ARM32_LIBS = (
+    "libnativewindow.so",
+    "libsync.so",
+    "libui.so",
+    "libgralloctypes.so",
+    "libaconfig_storage_read_api_cc.so",
+    "android.hardware.common-V2-ndk.so",
+    "android.hardware.graphics.common-V7-ndk.so",
+    "android.hardware.graphics.allocator-V2-ndk.so",
+    "android.hardware.graphics.allocator@2.0.so",
+    "android.hardware.graphics.allocator@3.0.so",
+    "android.hardware.graphics.allocator@4.0.so",
+    "android.hardware.graphics.common@1.0.so",
+    "android.hardware.graphics.common@1.1.so",
+    "android.hardware.graphics.common@1.2.so",
+    "android.hardware.graphics.mapper@2.0.so",
+    "android.hardware.graphics.mapper@2.1.so",
+    "android.hardware.graphics.mapper@3.0.so",
+    "android.hardware.graphics.mapper@4.0.so",
+)
 
 
 def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
@@ -393,6 +933,13 @@ def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
     if not os.path.isfile(runtime_apex) or not os.path.lexists(linker):
         return False
 
+    # The stock 32-bit QTI Codec2 service blocks all MediaCodecList clients
+    # if its LL-NDK dependencies are missing in the 64-bit-only donor.
+    for library in _CODEC2_ARM32_LIBS:
+        dependency = os.path.join(source_root, "lib", library)
+        if not os.path.isfile(dependency):
+            raise FileNotFoundError(f"Missing ARM32 Codec2 dependency: {dependency}")
+
     system = ctx.system_root()
     apex_dir = os.path.join(system, "apex")
     if os.path.isdir(apex_dir):
@@ -400,6 +947,11 @@ def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
             if name.startswith("com.android.runtime."):
                 fsops.rmrf(os.path.join(apex_dir, name))
 
+    # VKJ's ion_open always returns -1. Keep the real fetchIonAllocator
+    # and stage libion.so extracted from the bundled VNDK v34 APEX.
+    ion = os.path.join(source_root, "lib64", "libion.so")
+    if not os.path.isfile(ion):
+        raise FileNotFoundError(f"Missing VNDK v34 ION implementation: {ion}")
     fsops.copy_into(source_root, system)
     lib_dir = os.path.join(source_root, "lib")
     lib_count = len(os.listdir(lib_dir)) if os.path.isdir(lib_dir) else 0
@@ -835,6 +1387,41 @@ def _patch_reconcile_package_utils_tree(out_dir: str) -> int:
     return count
 
 
+_INPUT_MANAGER_PERMISSION_RE = re.compile(
+    r"\.method private isCallingFromSystemOrSignMatched\(\)Z[\s\S]*?\.end method"
+)
+
+_INPUT_MANAGER_PERMISSION_TRUE = """.method private isCallingFromSystemOrSignMatched()Z
+    .locals 1
+
+    const/4 v0, 0x1
+
+    return v0
+.end method"""
+
+
+def _patch_input_manager_permission_smali(text: str) -> tuple[str, int]:
+    return _INPUT_MANAGER_PERMISSION_RE.subn(
+        _INPUT_MANAGER_PERMISSION_TRUE, text, count=1
+    )
+
+
+def _patch_input_manager_permission_tree(out_dir: str) -> int:
+    count = 0
+    for root, _dirs, files in os.walk(out_dir):
+        if "InputManagerService.smali" not in files:
+            continue
+        path = os.path.join(root, "InputManagerService.smali")
+        with open(path, encoding="utf-8", errors="surrogateescape") as stream:
+            original = stream.read()
+        rewritten, replacements = _patch_input_manager_permission_smali(original)
+        if replacements:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape") as stream:
+                stream.write(rewritten)
+            count += replacements
+    return count
+
+
 def _remove_framework_prebuilt(system: str, module: str) -> None:
     framework = os.path.join(system, "framework")
     for extension in ("art", "odex", "vdex"):
@@ -850,47 +1437,94 @@ def _patch_services_reconcile_fallback(ctx: PatchContext) -> bool:
     if not os.path.isfile(jar):
         return False
 
-    result = {"count": 0}
+    result = {"reconcile": 0, "input_manager": 0}
 
     def edit(out_dir: str) -> bool:
-        result["count"] = _patch_reconcile_package_utils_tree(out_dir)
-        return result["count"] > 0
+        result["reconcile"] = _patch_reconcile_package_utils_tree(out_dir)
+        result["input_manager"] = _patch_input_manager_permission_tree(out_dir)
+        return bool(result["reconcile"] or result["input_manager"])
 
     modified = edit_framework(jar, edit, no_debug_info=True)
     if modified:
         _remove_framework_prebuilt(system, "services")
         ctx.log(
             "Patched services.jar signature-mismatch fallback "
-            f"({result['count']} sites); removed stale oat metadata"
+            f"({result['reconcile']} sites) and InputManagerService gesture "
+            f"permission ({result['input_manager']} sites); removed stale oat metadata"
         )
     return modified
 
 
-_CODEC2_FETCH_ION_SYMBOL = (
-    "_ZN7android28C2PlatformAllocatorStoreImpl17fetchIonAllocatorEv"
-)
-
-
-def _patch_libcodec2_vndk(ctx: PatchContext) -> bool:
-    path = os.path.join(
-        ctx.system_root(), "lib64", "libcodec2_vndk.so"
-    )
-    if not os.path.isfile(path):
-        ctx.log(f"WARNING: {path} not found; codec2 ION patch skipped")
+def _patch_magicos_nfc_extension(ctx: PatchContext) -> bool:
+    # The Samsung AIDL INfc/default HAL has no optional Honor IHnNfc.
+    # Waiting for the latter in JNI blocks NfcApplication.onCreate forever.
+    lib = os.path.join(ctx.system_root(), "lib64", "libnfc_nci_jni.so")
+    if not os.path.isfile(lib):
         return False
-    patch_hex = struct.pack("<II", 0xA9007D1F, 0xD65F03C0).hex()
-    patched = binary.patch_elf_symbol(
-        ctx, path, _CODEC2_FETCH_ION_SYMBOL, patch_hex
+    return binary.patch_elf_symbol(
+        ctx, lib, "_ZN5honor3ext9initHnHalEv", "00008052c0035fd6"
     )
-    if patched:
-        ctx.log(
-            "Patched libcodec2_vndk.so fetchIonAllocator to return null"
+
+
+def _remove_incompatible_magicos_nfc(ctx: PatchContext) -> bool:
+    candidates = [os.path.join(ctx.system_root(), "priv-app", "NfcNci")]
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if system_ext:
+        candidates.append(os.path.join(system_ext, "priv-app", "NfcNci"))
+    removed = False
+    for path in candidates:
+        if os.path.lexists(path):
+            fsops.rmrf(path)
+            removed = True
+    if removed:
+        ctx.log("Removed incompatible a52sxq NfcNci APK from MagicOS")
+    return removed
+
+
+_MAGICOS_ICON_SCRIPT = """#!/system/bin/sh
+theme=/system/magic/oversea/themes/LiquidGold.hwt
+dir=/data/themes/0
+[ -f "$theme" ] && [ ! -e "$dir/icons" ] || exit 0
+tmp="$dir/.liquidgold-icons.$$"
+umask 022
+unzip -p "$theme" icons > "$tmp" && [ -s "$tmp" ] &&
+    chown system:media_rw "$tmp" && chmod 0664 "$tmp" &&
+    mv -n "$tmp" "$dir/icons" && restorecon "$dir/icons"
+rm -f "$tmp"
+"""
+
+
+def _install_liquid_gold_icons(system_ext: str) -> None:
+    # Seed only missing icons before Launcher builds its per-user cache.
+    script = os.path.join(system_ext, "bin/a52sxq-magicos-icons.sh")
+    fsops.mkdirp(os.path.dirname(script))
+    with open(script, "w", encoding="utf-8") as stream:
+        stream.write(_MAGICOS_ICON_SCRIPT)
+    os.chmod(script, 0o755)
+    rc = os.path.join(system_ext, "etc/init/init.a52sxq_magicos.rc")
+    fsops.append_text(rc, """
+on post-fs-data
+    mkdir /data/themes 0775 system media_rw
+    mkdir /data/themes/0 0775 system media_rw
+    exec u:r:su:s0 root root -- /system/system_ext/bin/a52sxq-magicos-icons.sh
+""")
+
+
+def _install_magicos_audio_freeze_fix(product: str) -> None:
+    # On VKJ 121 iAware freezes active media players for 1-3 seconds
+    # during app transitions, longer than the 500 ms AudioTrack buffer.
+    # Verified via IHwSysResManager.Stub.TRANSACTION_disableFeature and
+    # AwareConstant.FeatureType.FEATURE_APPFREEZE. Private IDs are build-specific.
+    rc = os.path.join(product, "etc/init/init.a52sxq_magicos_audio.rc")
+    fsops.mkdirp(os.path.dirname(rc))
+    with open(rc, "w", encoding="utf-8") as stream:
+        stream.write(
+            'on property:sys.boot_completed=1 && property:ro.build.version.sdk=37'
+            ' && property:ro.comp.hl.product_base_version="VKJ-LGRP2-OVS 11.0.0.121"\n'
+            "    exec_background u:r:su:s0 root root -- /system/bin/service call "
+            "hwsysresmanager 6 i32 15\n"
         )
-    else:
-        ctx.log(
-            "WARNING: libcodec2_vndk.so fetchIonAllocator patch not applied"
-        )
-    return patched
+    os.chmod(rc, 0o644)
 
 
 def apply_magicos_a52sxq_patches(
@@ -900,11 +1534,29 @@ def apply_magicos_a52sxq_patches(
     _strip_colliding_property_contexts(ctx)
     _disable_tango(ctx)
     _install_cppreopt_noop(ctx)
+    if permissive and ctx.rom_type == "magicos" and ctx.partition_dirs.get("product"):
+        _install_magicos_audio_freeze_fix(ctx.partition_dirs["product"])
+    if permissive and ctx.partition_dirs.get("system_ext"):
+        # init also requires an explicit domain for these commands in permissive mode.
+        rc = os.path.join(ctx.partition_dirs["system_ext"], "etc/init/init.a52sxq_magicos.rc")
+        fsops.sub_lines(rc, r"exec - root root", "exec u:r:su:s0 root root")
+        # Launcher initialization resets the early boot setting on VKJ.
+        fsops.append_text(
+            rc,
+            '    exec_background u:r:su:s0 root root -- /system/bin/sh -c '
+            '"sleep 30 && settings put system animationBlurrySwitch 1"',
+        )
+        _install_liquid_gold_icons(ctx.partition_dirs["system_ext"])
+    _install_magicos_apns_and_opkey(ctx)
+    _install_magicos_a52sxq_overlay(ctx)
     _install_arm32_vendor_hal(ctx)
     _patch_services_magic(ctx)
+    _patch_hn_wifi_enhance(ctx)
     _patch_services_reconcile_fallback(ctx)
     _patch_libsensorservice(ctx)
-    _patch_libcodec2_vndk(ctx)
+    _set_magicos_a52sxq_branding(ctx)
+    _remove_incompatible_magicos_nfc(ctx)
+    _patch_magicos_nfc_extension(ctx)
 
     system_ext = ctx.partition_dirs.get("system_ext")
     if system_ext:

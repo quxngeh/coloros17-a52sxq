@@ -64,7 +64,7 @@ def test_xiaomi_framework_patch_runs_for_magicos(tmp_path, monkeypatch):
     assert calls == ["magicos"]
 
 
-def test_huawei_patch_moves_merges_and_formats_display_name(tmp_path):
+def test_huawei_patch_copies_themes_merges_and_formats_display_name(tmp_path):
     system_part = tmp_path / "system_part"
     system = system_part / "system"
     (system / "app").mkdir(parents=True)
@@ -81,6 +81,11 @@ def test_huawei_patch_moves_merges_and_formats_display_name(tmp_path):
     (preas / "app" / "PreinstalledApp" / "PreinstalledApp.apk").write_text("apk")
     (preas / "priv-app" / "PreinstalledPriv").mkdir(parents=True)
     (preas / "priv-app" / "PreinstalledPriv" / "PreinstalledPriv.apk").write_text("apk")
+    (preas / "apex").mkdir()
+    (preas / "apex" / "com.google.android.gmssystem.prodvic.apex").write_text("gms apex")
+    (preas / "oversea" / "overlay").mkdir(parents=True)
+    (preas / "oversea" / "overlay" / "GmsConfigOverlayCommon.apk").write_text("new overlay")
+    (preas / "oversea" / "overlay" / "GmsConfigOverlayGeotz.apk").write_text("geotz overlay")
 
     product_h = tmp_path / "product_h"
     base_prop = product_h / "etc" / "prop"
@@ -109,6 +114,18 @@ def test_huawei_patch_moves_merges_and_formats_display_name(tmp_path):
         (china / subdir).mkdir()
         (china / subdir / filename).write_text(filename)
 
+    oversea = product_h / "region_comm" / "oversea"
+    gallery = oversea / "app" / "Gallery2"
+    gallery.mkdir(parents=True)
+    (gallery / "Gallery2.apk").write_text("gallery apk")
+    browser = oversea / "app" / "HonorBrowser"
+    browser.mkdir(parents=True)
+    (browser / "HonorBrowser.apk").write_text("browser apk")
+    permissions = oversea / "permissions"
+    permissions.mkdir()
+    (permissions / "privapp-permissions-product.xml").write_text("<permissions/>")
+    (permissions / "android.hardware.telephony.euicc.xml").write_text("<feature/>")
+
     oem_prop = product_h / "hn_oem" / "ana" / "prop"
     oem_prop.mkdir(parents=True)
     (oem_prop / "local.prop").write_text(
@@ -119,7 +136,10 @@ def test_huawei_patch_moves_merges_and_formats_display_name(tmp_path):
     )
 
     product = tmp_path / "product"
-    product.mkdir()
+    overlay_dir = product / "overlay"
+    overlay_dir.mkdir(parents=True)
+    (overlay_dir / "GmsConfigOverlayGSA.apk").write_text("existing overlay")
+    (overlay_dir / "GmsConfigOverlayCommon.apk").write_text("existing common")
     ctx = make_ctx(
         {
             "system": system_part,
@@ -138,6 +158,20 @@ def test_huawei_patch_moves_merges_and_formats_display_name(tmp_path):
     assert (system / "magic" / "china" / "themes" / "china.hwt").is_file()
     assert (system / "magic" / "china" / "media" / "ringtone.ogg").is_file()
     assert (system / "magic" / "china" / "screenlock" / "lockscreen.bin").is_file()
+    assert (china / "themes" / "china.hwt").is_file()
+    assert (china / "media" / "ringtone.ogg").is_file()
+    assert (china / "screenlock" / "lockscreen.bin").is_file()
+    assert (system / "apex" / "com.google.android.gmssystem.prodvic.apex").read_text() == "gms apex"
+    assert (product / "overlay" / "GmsConfigOverlayCommon.apk").read_text() == "existing common"
+    assert (product / "overlay" / "GmsConfigOverlayGSA.apk").read_text() == "existing overlay"
+    assert (product / "overlay" / "GmsConfigOverlayGeotz.apk").read_text() == "geotz overlay"
+    assert (system / "priv-app" / "Gallery2" / "Gallery2.apk").read_text() == "gallery apk"
+    assert not (oversea / "app" / "Gallery2").exists()
+    assert not (system / "priv-app" / "HonorBrowser").exists()
+    assert (oversea / "app" / "HonorBrowser" / "HonorBrowser.apk").is_file()
+    assert (system / "etc" / "permissions" / "privapp-permissions-product.xml").read_text() == "<permissions/>"
+    assert not (system / "etc" / "permissions" / "android.hardware.telephony.euicc.xml").exists()
+    assert (oversea / "permissions" / "privapp-permissions-product.xml").is_file()
 
     build_prop_lines = (system / "build.prop").read_text().splitlines()
     assert "magicos.base.prop=yes" in build_prop_lines
@@ -392,6 +426,17 @@ def test_install_cppreopt_noop_writes_completion_trigger(tmp_path):
     assert rc.read_text() == (
         "on property:sys.cppreopt=requested\n"
         "    setprop sys.cppreopt finished\n"
+        "\n"
+        "on property:gsm.sim.operator.numeric=*\n"
+        "    exec - root root -- /system/system_ext/bin/a52sxq-magicos-opkey.sh\n"
+        "\n"
+        "on property:sys.boot_completed=1\n"
+        "    exec - root root -- /system/system_ext/bin/a52sxq-magicos-opkey.sh\n"
+        "    exec - root root -- /system/bin/settings put global assisted_gps_enabled 1\n"
+        "    exec - root root -- /system/bin/service call SurfaceFlinger 1035 i32 0\n"
+        "    exec - root root -- /system/bin/settings put system peak_refresh_rate 120.0\n"
+        "    exec - root root -- /system/bin/settings put system min_refresh_rate 120.0\n"
+        "    exec - root root -- /system/bin/settings put system animationBlurrySwitch 1\n"
     )
     assert (rc.stat().st_mode & 0o777) == 0o644
 
@@ -631,6 +676,16 @@ def test_patch_services_reconcile_fallback_removes_stale_oat(
         "    const-string v1, \"Signature mismatch on system package \"\n"
         ":cond_9\n"
     )
+    input_dir = decoded / "smali_classes2" / "com" / "android" / "server" / "input"
+    input_dir.mkdir(parents=True)
+    input_smali = input_dir / "InputManagerService.smali"
+    input_smali.write_text(
+        ".method private isCallingFromSystemOrSignMatched()Z\n"
+        "    .locals 4\n"
+        "    const/4 p0, 0x0\n"
+        "    return p0\n"
+        ".end method\n"
+    )
 
     def fake_edit_framework(path, edit, *, no_debug_info=False):
         assert path == str(jar)
@@ -649,46 +704,14 @@ def test_patch_services_reconcile_fallback_removes_stale_oat(
 
     assert huawei._patch_services_reconcile_fallback(ctx)
     assert "    goto :cond_9\n" in smali.read_text()
+    input_text = input_smali.read_text()
+    assert "const/4 v0, 0x1" in input_text
+    assert "const/4 p0, 0x0" not in input_text
     assert jar.read_text() == "patched services"
     assert not (oat / "services.art").exists()
     assert not (oat / "services.odex").exists()
     assert not (oat / "services.vdex").exists()
     assert not (framework / "services.jar.fsv_meta").exists()
-
-
-def test_patch_libcodec2_vndk_writes_null_shared_ptr_return(
-    tmp_path, monkeypatch
-):
-    system = tmp_path / "system"
-    library_dir = system / "lib64"
-    library_dir.mkdir(parents=True)
-    (system / "build.prop").write_text("ro.system.build.version.sdk=37\n")
-    library = library_dir / "libcodec2_vndk.so"
-    library.write_bytes(b"elf")
-    calls = []
-
-    def fake_patch_elf_symbol(ctx, path, symbol, patch_hex):
-        calls.append((path, symbol, patch_hex))
-        return True
-
-    monkeypatch.setattr(
-        huawei.binary, "patch_elf_symbol", fake_patch_elf_symbol
-    )
-    ctx = make_ctx(
-        {"system": system, "product": tmp_path / "product"},
-        tmp_path,
-        rom_type="magicos",
-    )
-
-    assert huawei._patch_libcodec2_vndk(ctx)
-    assert calls == [
-        (
-            str(library),
-            "_ZN7android28C2PlatformAllocatorStoreImpl17fetchIonAllocatorEv",
-            (0xA9007D1F).to_bytes(4, "little").hex()
-            + (0xD65F03C0).to_bytes(4, "little").hex(),
-        )
-    ]
 
 
 def test_add_64bit_props_replaces_only_exact_cpu_and_zygote_keys(tmp_path):
@@ -748,10 +771,13 @@ def test_install_arm32_vendor_hal_copies_runtime_linker_and_llndk(tmp_path, monk
     (helper_system / "apex").mkdir(parents=True)
     (helper_system / "bin").mkdir()
     (helper_system / "lib").mkdir()
+    (helper_system / "lib64").mkdir()
+    (helper_system / "lib64/libion.so").write_bytes(b"vndk34")
     (helper_system / "apex" / "com.android.runtime.apex").write_bytes(b"apex")
     (helper_system / "apex" / "com.android.vndk.v34.apex").write_bytes(b"vndk")
     (helper_system / "bin" / "linker").write_bytes(b"linker")
-    (helper_system / "lib" / "liblog.so").write_bytes(b"log")
+    for name in ("liblog.so", *huawei._CODEC2_ARM32_LIBS):
+        (helper_system / "lib" / name).write_bytes(b"log")
     monkeypatch.setattr(
         huawei, "ARM32_VENDOR_HAL_DIR", str(tmp_path / "helper")
     )
@@ -768,10 +794,13 @@ def test_install_arm32_vendor_hal_copies_runtime_linker_and_llndk(tmp_path, monk
     ctx.is_64bit_only = True
 
     assert huawei._install_arm32_vendor_hal(ctx)
+    assert (system / "lib64/libion.so").read_bytes() == b"vndk34"
+    assert (system / "lib/libui.so").is_file()
     assert (system / "apex" / "com.android.runtime.apex").read_bytes() == b"apex"
     assert (system / "apex" / "com.android.vndk.v34.apex").read_bytes() == b"vndk"
     assert (system / "bin" / "linker").read_bytes() == b"linker"
-    assert (system / "lib" / "liblog.so").read_bytes() == b"log"
+    for name in ("liblog.so", *huawei._CODEC2_ARM32_LIBS):
+        assert (system / "lib" / name).read_bytes() == b"log"
 
 
 def test_detect_64bit_only_systems(tmp_path):
@@ -801,3 +830,343 @@ def test_detect_64bit_only_systems(tmp_path):
     pipeline.detect_64bit_only(ctx3264)
 
     assert ctx3264.is_64bit_only is False
+
+
+def test_patch_hn_wifi_enhance_patches_null_rssi_and_removes_oat(
+    tmp_path, monkeypatch
+):
+    system = tmp_path / "system"
+    framework = system / "framework"
+    oat = framework / "oat" / "arm64"
+    oat.mkdir(parents=True)
+    (system / "build.prop").write_text(
+        "ro.system.build.version.sdk=37\n"
+        "ro.system.build.version.release=17\n"
+    )
+    jar = framework / "hnWifiEnhance.jar"
+    jar.write_text("original jar")
+    for name in ("hnWifiEnhance.art", "hnWifiEnhance.odex", "hnWifiEnhance.vdex"):
+        (oat / name).write_text("stale")
+
+    decoded = tmp_path / "decoded_hnwifi"
+    smali_dir = decoded / "smali" / "com" / "hihonor" / "server" / "wifienhance"
+    smali_dir.mkdir(parents=True)
+    smali = smali_dir / "WifiSignalSmooth.smali"
+    smali.write_text(
+        ".method public getEnhanceRssi()I\n"
+        "    const/16 v0, -0x7f\n"
+        "    invoke-virtual {v0}, Landroid/net/wifi/WifiInfo;->getRssi()I\n"
+        "    move-result v1\n"
+        "    return v1\n"
+        "    :cond_0\n"
+        "    iget v1, p0, Lcom/hihonor/server/wifienhance/WifiSignalSmooth;->mLastAvgSig:I\n"
+        "\n"
+        "    return v1\n"
+        ".end method\n"
+    )
+    service_smali = smali_dir / "WifiEnhanceServiceImpl.smali"
+    service_smali.write_text(
+        ".method public getEnhanceRssi()I\n"
+        "    .locals 3\n"
+        "    invoke-direct {p0}, Lcom/hihonor/server/wifienhance/WifiEnhanceServiceImpl;->checkSignMatchOrIsSystemApp()Z\n"
+        "    move-result v0\n"
+        "    const/16 v1, -0x7f\n"
+        "    if-nez v0, :cond_0\n"
+        "    return v1\n"
+        "    :cond_0\n"
+        "    return v1\n"
+        ".end method\n"
+    )
+
+    def fake_edit_framework(path, edit, *, no_debug_info=False):
+        assert path == str(jar)
+        assert no_debug_info
+        changed = edit(str(decoded))
+        if changed:
+            jar.write_text("patched jar")
+        return changed
+
+    monkeypatch.setattr(huawei, "edit_framework", fake_edit_framework)
+    ctx = make_ctx(
+        {"system": system, "product": tmp_path / "product"},
+        tmp_path,
+        rom_type="magicos",
+    )
+
+    assert huawei._patch_hn_wifi_enhance(ctx)
+    text = smali.read_text()
+    assert "    const/16 v1, -0x7e\n\n    return v1\n" in text
+    assert "invoke-virtual {v0}, Landroid/net/wifi/WifiInfo;->getRssi()I" in text
+    service_text = service_smali.read_text()
+    assert "const/16 v1, -0x7e" in service_text
+    assert "if-nez v0, :cond_0" in service_text
+    assert jar.read_text() == "patched jar"
+    assert not (oat / "hnWifiEnhance.art").exists()
+    assert not (oat / "hnWifiEnhance.odex").exists()
+    assert not (oat / "hnWifiEnhance.vdex").exists()
+
+
+def test_install_magicos_apns_and_opkey_merges_carrier_xmls(tmp_path):
+    stage_system = tmp_path / "stage_system"
+    system = stage_system / "system"
+    system.mkdir(parents=True)
+    (system / "build.prop").write_text("ro.system.build.version.sdk=37\n")
+    system_ext = stage_system / "system" / "system_ext"
+    product = tmp_path / "product"
+    product.mkdir()
+
+    def write_carrier(name, apns):
+        directory = stage_system / "cust" / "global" / "carrier" / name / "xml"
+        directory.mkdir(parents=True)
+        (directory / "apns-conf.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<apns version="8">\n'
+            + apns
+            + "\n</apns>\n"
+        )
+
+    write_carrier(
+        "45204",
+        '  <apn carrier="Viettel GPRS" mcc="452" mnc="04" apn="v-internet" type="default,supl"/>',
+    )
+    write_carrier(
+        "45209F01",
+        '  <apn carrier="reddi" mcc="452" mnc="09" apn="m9-reddi" type="default,supl,ia"/>',
+    )
+    write_carrier(
+        "45209F02",
+        '  <apn carrier="reddi" mcc="452" mnc="09" apn="m9-reddi" type="default,supl,ia"/>\n'
+        '  <apn carrier="variant" mcc="452" mnc="09" apn="variant" type="default" opKey="45209F02"/>',
+    )
+
+    ctx = make_ctx(
+        {
+            "system": stage_system,
+            "system_ext": system_ext,
+            "product": product,
+        },
+        tmp_path,
+        rom_type="magicos",
+    )
+
+    assert huawei._install_magicos_apns_and_opkey(ctx)
+
+    import xml.etree.ElementTree as ET
+
+    assert (system / "etc" / "apns-conf.xml").read_bytes() == (
+        product / "etc" / "apns-conf.xml"
+    ).read_bytes()
+    merged = ET.parse(product / "etc" / "apns-conf.xml")
+    assert merged.getroot().attrib["version"] == "8"
+    rows = merged.getroot().findall("apn")
+    keys = {
+        (
+            row.attrib.get("mcc"),
+            row.attrib.get("mnc"),
+            row.attrib.get("apn"),
+            row.attrib.get("type"),
+            row.attrib.get("opKey"),
+        )
+        for row in rows
+    }
+    assert ("452", "04", "v-internet", "default,supl", "45204") in keys
+    assert ("452", "09", "m9-reddi", "default,supl,ia", "45209") in keys
+    assert ("452", "09", "variant", "default", "45209") in keys
+    assert ("452", "09", "variant", "default", "45209F02") in keys
+    assert len(rows) == len(keys)
+
+    script = system_ext / "bin" / "a52sxq-magicos-opkey.sh"
+    assert script.read_text() == huawei._MAGICOS_OPKEY_SCRIPT
+    assert (script.stat().st_mode & 0o777) == 0o755
+
+
+def test_install_phonesky_skips_magicos_but_installs_other_roms(tmp_path, monkeypatch):
+    stock = tmp_path / "stock"
+    gms = stock / "gms"
+    gms.mkdir(parents=True)
+    (gms / "Phonesky.apk").write_bytes(b"phonesky")
+    monkeypatch.setattr(cli, "STOCK_DIR", str(stock))
+    stage_system = tmp_path / "stage_system"
+    stage_product = tmp_path / "stage_product"
+    stage_system.mkdir()
+    stage_product.mkdir()
+
+    assert not cli._install_phonesky(
+        str(stage_system), str(stage_product), "magicos", log=lambda message: None
+    )
+    assert not (stage_product / "priv-app" / "Phonesky" / "Phonesky.apk").exists()
+
+    assert cli._install_phonesky(
+        str(stage_system), str(stage_product), "hyperos", log=lambda message: None
+    )
+    assert (stage_product / "priv-app" / "Phonesky" / "Phonesky.apk").read_bytes() == b"phonesky"
+
+
+def test_zipalign_apk_aligns_stored_resources_to_four_bytes(tmp_path):
+    import struct
+
+    source = tmp_path / "unaligned.apk"
+    aligned = tmp_path / "aligned.apk"
+    with zipfile.ZipFile(source, "w") as archive:
+        for name, data in (
+            ("resources.arsc", b"resources"),
+            ("x", b"x"),
+            ("classes.dex", b"dex"),
+        ):
+            info = zipfile.ZipInfo(name)
+            info.compress_type = zipfile.ZIP_DEFLATED if name == "resources.arsc" else zipfile.ZIP_STORED
+            archive.writestr(info, data)
+
+    huawei._zipalign_apk(str(source), str(aligned))
+
+    data = aligned.read_bytes()
+    with zipfile.ZipFile(aligned) as archive:
+        assert archive.getinfo("resources.arsc").compress_type == zipfile.ZIP_STORED
+        assert archive.read("resources.arsc") == b"resources"
+        assert archive.read("classes.dex") == b"dex"
+        for info in archive.infolist():
+            if info.compress_type != zipfile.ZIP_STORED:
+                continue
+            name_len, extra_len = struct.unpack_from(
+                "<HH", data, info.header_offset + 26
+            )
+            data_offset = info.header_offset + 30 + name_len + extra_len
+            assert data_offset % 4 == 0
+
+
+def test_remove_incompatible_magicos_nfc_removes_system_and_system_ext(tmp_path):
+    system = tmp_path / "system"
+    system_ext = tmp_path / "system_ext"
+    system_nfc = system / "priv-app" / "NfcNci"
+    system_ext_nfc = system_ext / "priv-app" / "NfcNci"
+    system_nfc.mkdir(parents=True)
+    system_ext_nfc.mkdir(parents=True)
+    (system / "build.prop").write_text("ro.system.build.version.sdk=37\n")
+    (system_nfc / "NfcNci.apk").write_text("nfc")
+    (system_ext_nfc / "NfcNci.apk").write_text("nfc")
+    ctx = make_ctx(
+        {"system": system, "system_ext": system_ext, "product": tmp_path / "product"},
+        tmp_path,
+        rom_type="magicos",
+    )
+
+    assert huawei._remove_incompatible_magicos_nfc(ctx)
+    assert not system_nfc.exists()
+    assert not system_ext_nfc.exists()
+
+
+def test_magicos_keeps_honor_nfc_and_stages_ims(tmp_path):
+    from port import oplus
+
+    system = tmp_path / "system"
+    ext = tmp_path / "system_ext"
+    stock = tmp_path / "stock"
+    for path in (
+        stock / "nfc/priv-app/NfcNci/NfcNci.apk",
+        stock / "nfc/lib64/libnfc-nci.so",
+        stock / "ims/system_ext/etc/ims.xml",
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"stock")
+    library = system / "lib64/libnfc-nci.so"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"honor")
+    ctx = make_ctx({"system": system, "system_ext": ext}, tmp_path, "magicos")
+    oplus._install_a52sxq_ims_and_nfc(ctx, str(stock))
+    assert (ext / "etc/ims.xml").read_bytes() == b"stock"
+    assert library.read_bytes() == b"honor"
+    assert not (system / "priv-app/NfcNci").exists()
+
+
+def test_gesture_input_patch_only_replaces_the_requested_method():
+    method = ".method private isCallingFromSystemOrSignMatched()Z\n    .locals 1\n.end method"
+    other = ".method private other()Z\n.end method"
+    result, count = huawei._patch_input_manager_permission_smali(method + "\n" + other)
+    assert count == 1
+    assert "const/4 v0, 0x1" in result
+    assert result.endswith(other)
+
+
+def test_magicos_launcher_overrides_and_samsung_nfc_node(tmp_path):
+    system = tmp_path / "system"
+    system.mkdir()
+    (system / "build.prop").write_text("ro.product.model=VKJ\n")
+    product_h = tmp_path / "product_h"
+    local = product_h / "etc/prop/local.prop"
+    local.parent.mkdir(parents=True)
+    local.write_text("msc.launcher.app_wallpaper_anim=0\n")
+    ctx = make_ctx({"system": system, "product_h": product_h}, tmp_path, "magicos")
+    huawei._set_magicos_a52sxq_branding(ctx)
+    assert "msc.launcher.app_wallpaper_anim=1" in local.read_text()
+    assert "nfc.node=/dev/sec-nfc" in (system / "build.prop").read_text()
+
+
+def test_nfc_skip_only_honor_hal_wait(tmp_path, monkeypatch):
+    (tmp_path / "build.prop").touch()
+    lib = tmp_path / "lib64/libnfc_nci_jni.so"
+    lib.parent.mkdir()
+    lib.touch()
+    ctx = make_ctx({"system": tmp_path}, tmp_path, "magicos")
+    calls = []
+    monkeypatch.setattr(
+        huawei.binary, "patch_elf_symbol",
+        lambda *args: calls.append(args) or True,
+    )
+    assert huawei._patch_magicos_nfc_extension(ctx)
+    assert calls == [(ctx, str(lib), "_ZN5honor3ext9initHnHalEv", "00008052c0035fd6")]
+
+
+def test_magicos_seed_icons_before_launcher_without_overwriting_user_theme(tmp_path):
+    rc = tmp_path / "etc/init/init.a52sxq_magicos.rc"
+    rc.parent.mkdir(parents=True)
+    rc.write_text("on boot\n")
+    huawei._install_liquid_gold_icons(str(tmp_path))
+    assert "on post-fs-data" in rc.read_text()
+    script = tmp_path / "bin/a52sxq-magicos-icons.sh"
+    assert script.stat().st_mode & 0o111
+    assert 'unzip -p "$theme" icons' in script.read_text()
+    assert '[ ! -e "$dir/icons" ]' in script.read_text()
+
+
+def test_magicos_audio_freezer_fix_is_scoped_to_verified_binder_version(tmp_path):
+    import shlex
+
+    huawei._install_magicos_audio_freeze_fix(str(tmp_path))
+    rc = tmp_path / "etc/init/init.a52sxq_magicos_audio.rc"
+    trigger, action = rc.read_text().splitlines()
+    assert shlex.split(trigger) == [
+        "on", "property:sys.boot_completed=1", "&&", "property:ro.build.version.sdk=37",
+        "&&", "property:ro.comp.hl.product_base_version=VKJ-LGRP2-OVS 11.0.0.121",
+    ]
+    assert action.split("-- ")[1] == "/system/bin/service call hwsysresmanager 6 i32 15"
+    assert rc.stat().st_mode & 0o777 == 0o644
+
+
+def test_set_magicos_a52sxq_branding_writes_modem_fas_and_bluetooth_props(tmp_path):
+    system = tmp_path / "system"
+    system.mkdir()
+    build_prop = system / "build.prop"
+    build_prop.write_text(
+        "persist.radio.modem.cap=0\n"
+        "msc.perf.fas_enable=2\n"
+        "bluetooth.profile.hfp.ag.enabled=false\n"
+    )
+    product_h = tmp_path / "product_h"
+    prop_dir = product_h / "etc" / "prop"
+    prop_dir.mkdir(parents=True)
+    local_prop = prop_dir / "local.prop"
+    local_prop.write_text("msc.perf.fas_enable=2\n")
+    ctx = make_ctx(
+        {"system": system, "product": tmp_path / "product", "product_h": product_h},
+        tmp_path,
+        rom_type="magicos",
+    )
+
+    huawei._set_magicos_a52sxq_branding(ctx)
+
+    text = build_prop.read_text()
+    assert "persist.radio.modem.cap=0040040500\n" in text
+    assert "msc.perf.fas_enable=0\n" in text
+    assert "bluetooth.profile.hfp.ag.enabled=true\n" in text
+    assert "bluetooth.profile.a2dp.source.enabled=true\n" in text
+    assert "msc.perf.fas_enable=0\n" in local_prop.read_text()
+    assert "msc.perf.fas_enable=2" not in local_prop.read_text()
