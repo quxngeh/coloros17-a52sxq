@@ -8860,8 +8860,18 @@ _A52SXQ_ENFORCING_CIL = """\
 (allow init sysfs_zram (file (read write open getattr)))
 (allow init sysfs_lru_gen_enabled (file (read write open getattr)))
 (allow init proc (file (read write open getattr)))
-(allow system_server binderfs_logs_transactions (file (read open getattr)))
-(allow system_server binderfs_logs_transactions (dir (search read open getattr)))
+(allow hal_power_default appdomain (process (setsched)))
+(allow oiface vendor_sysfs_kgsl (file (read open getattr)))
+(allow oiface vendor_sysfs_kgsl_gpuclk (file (read open getattr)))
+(allow oiface a52sxq_touchpanel_proc (dir (search read open getattr)))
+(allow oiface a52sxq_touchpanel_proc (file (read write open getattr)))
+(allow oiface sysfs_battery (dir (search read open getattr)))
+(allow oiface sysfs_battery (file (read open getattr)))
+(allow gatekeeperd a52sxq_cryptoeng_service (service_manager (find)))
+(allow audioserver appdomain (process (getsched)))
+(allow cameraserver vendor_display_prop (file (read open getattr map)))
+(allow cameraserver vendor_perf_service (service_manager (find)))
+(allow hal_camera_default system_prop (file (read open getattr map)))
 """
 
 

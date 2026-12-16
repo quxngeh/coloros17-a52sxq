@@ -62,8 +62,22 @@ on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq
     start a52sxq_boot_setup
 
 on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12
-    # 6.12 scheduler/perf tunables. post_boot.parsed fires before
-    # boot_completed, so these win over init.qcom.post_boot.sh.
+    # 6.12 scheduler/perf tunables, mirrored in the vendor.post_boot.parsed
+    # trigger below so they win regardless of completion order.
+    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor walt
+    write /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor walt
+    write /proc/sys/walt/sched_downmigrate "70 75"
+    write /proc/sys/walt/sched_upmigrate "80 85"
+    write /proc/sys/walt/input_boost/input_boost_freq "1324800 0 0 0 1344000 0 0 0"
+    write /proc/sys/walt/input_boost/input_boost_ms 80
+    write /sys/kernel/mm/lru_gen/enabled y
+    write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1
+
+on property:vendor.post_boot.parsed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12
+    # Re-apply the 6.12 tunables after init.qcom.post_boot.sh finishes: on a
+    # cold boot vendor.post_boot.parsed can fire after sys.boot_completed.
     write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt
     write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor walt
     write /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor walt

@@ -6570,6 +6570,19 @@ def test_a52sxq_charger_cil_rules():
     assert "(allow a52sxq_charger sysfs_batteryinfo (file (read write open getattr)))" in cil
     assert "netlink_kobject_uevent_socket" in cil
     assert "property_socket" in cil
+    # live-observed 6.12 functional rules
+    assert "(allow hal_power_default appdomain (process (setsched)))" in cil
+    assert "(allow audioserver appdomain (process (getsched)))" in cil
+    assert "(allow oiface vendor_sysfs_kgsl (file (read open getattr)))" in cil
+    assert "(allow oiface vendor_sysfs_kgsl_gpuclk (file (read open getattr)))" in cil
+    assert "(allow oiface a52sxq_touchpanel_proc (file (read write open getattr)))" in cil
+    assert "(allow oiface sysfs_battery (dir (search read open getattr)))" in cil
+    assert "(allow gatekeeperd a52sxq_cryptoeng_service (service_manager (find)))" in cil
+    assert "(allow cameraserver vendor_display_prop (file (read open getattr map)))" in cil
+    assert "(allow cameraserver vendor_perf_service (service_manager (find)))" in cil
+    assert "(allow hal_camera_default system_prop (file (read open getattr map)))" in cil
+    # binderfs_logs_transactions trips a hard platform neverallow and must stay out
+    assert "binderfs_logs_transactions" not in cil
 
 
 def test_a52sxq_init_rc_battery_sysfs_chowns():
@@ -6598,6 +6611,21 @@ def test_a52sxq_init_rc_battery_sysfs_chowns():
     # 5.4-only BPF apex bind-mounts are gated on ro.kernel.version=5.4
     gate = "on post-fs-data && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4"
     assert gate in rc
+    # 6.12 walt tunables fire on both boot_completed and vendor.post_boot.parsed
+    boot612 = "on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"
+    postboot = "on property:vendor.post_boot.parsed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"
+    assert boot612 in rc
+    assert postboot in rc
+    post_block = rc.split(postboot, 1)[1]
+    for write in (
+        "write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt",
+        'write /proc/sys/walt/sched_downmigrate "70 75"',
+        'write /proc/sys/walt/sched_upmigrate "80 85"',
+        "write /sys/kernel/mm/lru_gen/enabled y",
+        "write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1",
+        "write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1",
+    ):
+        assert write in post_block
     gated = rc.split(gate, 1)[1].split("\non ", 1)[0]
     for target in (
         "netbpfload_a52sxq /apex/com.android.tethering/bin/netbpfload",
