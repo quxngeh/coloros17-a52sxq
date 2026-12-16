@@ -9,8 +9,10 @@ on post-fs && property:ro.product.vendor.device=a52sxq
     chmod 0664 /sys/class/power_supply/battery/charge_otg_control
     mount none /system/etc/a52sxq/display_id_4630947232161729154.xml /vendor/etc/displayconfig/display_id_4630947232161729154.xml bind
     mount none /system/etc/a52sxq/audio_effects.xml /vendor/etc/audio_effects.xml bind
-    mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
     mount none /system/etc/a52sxq/sec_touchscreen.kl /vendor/usr/keylayout/sec_touchscreen.kl bind
+
+on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4
+    mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
 
 on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12
     mount none /system/etc/a52sxq/powerhint_a52sxq_612.json /vendor/etc/powerhint.json bind

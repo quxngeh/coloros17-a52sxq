@@ -47,6 +47,7 @@ EXTRA_FILE_CONTEXTS: List[str] = [
     # Bind-mounted over /vendor/etc/powerhint.json; hal_power_default may
     # only read vendor_configs_file, not system_file.
     r"/system/etc/a52sxq/powerhint_a52sxq\.json  u:object_r:vendor_configs_file:s0",
+    r"/system/etc/a52sxq/powerhint_a52sxq_612\.json  u:object_r:vendor_configs_file:s0",
     # Bind-mounted over /vendor/lib64/libdrm.so and mapped by the composer
     # (a vendor domain that may not execute system_file).
     r"/system/etc/a52sxq/libdrm_fod\.so  u:object_r:same_process_hal_file:s0",

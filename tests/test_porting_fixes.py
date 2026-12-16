@@ -6837,6 +6837,16 @@ def test_a52sxq_powerhint_612():
     )
     assert any("cpu-cpu-llcc-bw" in n["Path"] for n in d54["Nodes"])
 
+    # hal_power_default must be able to read the bind-mounted source:
+    # without vendor_configs_file the power HAL crash-loops and the watchdog
+    # kills system_server (6.12 bootloop).
+    from port.image.contexts import EXTRA_FILE_CONTEXTS
+
+    assert (
+        r"/system/etc/a52sxq/powerhint_a52sxq_612\.json  u:object_r:vendor_configs_file:s0"
+        in EXTRA_FILE_CONTEXTS
+    )
+
 
 def test_a52sxq_init_rc_612_perf():
     repo = Path(__file__).resolve().parents[1]
@@ -6845,6 +6855,28 @@ def test_a52sxq_init_rc_612_perf():
     assert gate in rc
     assert "powerhint_a52sxq_612.json /vendor/etc/powerhint.json bind" in rc
     assert "write /sys/block/zram0/comp_algorithm lz4" in rc
+
+    # the 5.4 bind must be gated on 5.4 and the 6.12 bind on 6.12: stacking
+    # both on /vendor/etc/powerhint.json propagates back onto the 5.4 source
+    # file via shared mount propagation.
+    def _block(header):
+        start = rc.index(header)
+        rest = rc[start + len(header):]
+        end = rest.index("\non ")
+        return rest[:end]
+
+    ungated = _block("on post-fs && property:ro.product.vendor.device=a52sxq\n")
+    b54 = _block(
+        "on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4\n"
+    )
+    b612 = _block(
+        "on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12\n"
+    )
+    mount54 = "powerhint_a52sxq.json /vendor/etc/powerhint.json bind"
+    mount612 = "powerhint_a52sxq_612.json /vendor/etc/powerhint.json bind"
+    assert mount54 in b54
+    assert mount54 not in ungated
+    assert mount612 in b612
     boot = rc[rc.index("on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"):]
     for line in (
         "write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt",
