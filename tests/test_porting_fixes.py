@@ -6428,6 +6428,14 @@ def test_a52sxq_sim_reenable(tmp_path):
         "\n"
         "    iget-object v1, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionDatabaseManager:Lcom/android/internal/telephony/subscription/SubscriptionDatabaseManager;\n"
         "\n"
+        "    iget-object p0, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionManagerServiceCallbacks:Ljava/util/Set;\n"
+        "\n"
+        "    new-instance p1, Lcom/android/internal/telephony/subscription/SubscriptionManagerService$$ExternalSyntheticLambda40;\n"
+        "\n"
+        "    invoke-direct {p1, p2}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService$$ExternalSyntheticLambda40;-><init>(I)V\n"
+        "\n"
+        "    invoke-interface {p0, p1}, Ljava/util/Set;->forEach(Ljava/util/function/Consumer;)V\n"
+        "\n"
         "    :cond_3\n"
         "    invoke-static {v2, v3}, Landroid/os/Binder;->restoreCallingIdentity(J)V\n"
         "\n"
@@ -6446,6 +6454,11 @@ def test_a52sxq_sim_reenable(tmp_path):
     assert "a52sxqRefreshEnabledSimSlot(Lcom/android/internal/telephony/subscription/SubscriptionInfoInternal;)V" in text
     # .locals bumped so v6 is a type-clean fresh local
     assert "    .locals 7\n" in text
+    assert "iget-object p0, p0" not in text
+    assert "iget-object v0, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionManagerServiceCallbacks:Ljava/util/Set;" in text
+    assert "new-instance v5, Lcom/android/internal/telephony/subscription/SubscriptionManagerService$$ExternalSyntheticLambda40;" in text
+    assert "invoke-direct {v5, p2}, Lcom/android/internal/telephony/subscription/SubscriptionManagerService$$ExternalSyntheticLambda40;-><init>(I)V" in text
+    assert "invoke-interface {v0, v5}, Ljava/util/Set;->forEach(Ljava/util/function/Consumer;)V" in text
     # helper method appended at the end of the class
     assert ".method private blacklist a52sxqRefreshEnabledSimSlot" in text
     helper = text[text.index(".method private blacklist a52sxqRefreshEnabledSimSlot"):]

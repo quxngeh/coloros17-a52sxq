@@ -8822,6 +8822,15 @@ _A52SXQ_ENFORCING_CIL = """\
 (allow a52sxq_charger init (unix_stream_socket (connectto)))
 (allow a52sxq_charger system_prop (file (read open getattr map)))
 (allow a52sxq_charger vendor_system_prop (file (read open getattr map)))
+(allow a52sxq_charger sysfs_battery (file (read write open getattr)))
+(allow a52sxq_charger sysfs_battery (dir (search read open getattr)))
+(allow a52sxq_charger sysfs_battery_writable (file (read write open getattr)))
+(allow init sysfs_battery_writable (file (setattr)))
+(allow system_suspend sysfs (file (read open getattr)))
+(allow audioserver hal_audio_default (process (getsched)))
+(allow hal_power_default platform_app (process (setsched)))
+(allow system_app sysfs_battery (dir (search)))
+(allow system_app sysfs_battery (file (read open getattr)))
 """
 
 
@@ -9929,6 +9938,40 @@ def _patch_a52sxq_sim_reenable(out_dir: str) -> bool:
         return False
     body = m.group(0)
     if ".locals 6" not in body.split("\n", 1)[1]:
+        return False
+    # D8 reuses p0/p1 as scratch for the callbacks.forEach() lambda right
+    # before :cond_3, so on the fall-through path p0 holds the callback Set
+    # and p1 the lambda while the branch path keeps this/boolean - a type
+    # conflict the ART verifier rejects the moment our injected code reads
+    # either register. Rewrite the lambda onto v0/v5 instead: v0 is dead
+    # after the setUiccApplicationsEnabled(IZ)V invoke (its only later read
+    # in :cond_4 is unreachable past the callback) and v5 is never read
+    # again in the whole method. Fail closed when the clobbering block is
+    # not there exactly once so a VerifyError can never ship silently.
+    clobber_re = re.compile(
+        r"    iget-object p0, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionManagerServiceCallbacks:Ljava/util/Set;\n"
+        r"\n"
+        r"    new-instance p1, (Lcom/android/internal/telephony/subscription/SubscriptionManagerService\$\$ExternalSyntheticLambda\d+;)\n"
+        r"\n"
+        r"    invoke-direct \{p1, p2\}, \1-><init>\(I\)V\n"
+        r"\n"
+        r"    invoke-interface \{p0, p1\}, Ljava/util/Set;->forEach\(Ljava/util/function/Consumer;\)V\n"
+    )
+
+    def _unclobber(m: re.Match) -> str:
+        lam = m.group(1)
+        return (
+            "    iget-object v0, p0, Lcom/android/internal/telephony/subscription/SubscriptionManagerService;->mSubscriptionManagerServiceCallbacks:Ljava/util/Set;\n"
+            "\n"
+            f"    new-instance v5, {lam}\n"
+            "\n"
+            f"    invoke-direct {{v5, p2}}, {lam}-><init>(I)V\n"
+            "\n"
+            "    invoke-interface {v0, v5}, Ljava/util/Set;->forEach(Ljava/util/function/Consumer;)V\n"
+        )
+
+    body, nclobber = clobber_re.subn(_unclobber, body)
+    if nclobber != 1 or "iget-object p0, p0" in body:
         return False
     # Exit of the enable path: restoreCallingIdentity + return-void right
     # after :cond_3. v1 still holds the SubscriptionInfoInternal snapshot and

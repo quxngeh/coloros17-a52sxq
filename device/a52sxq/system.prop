@@ -109,3 +109,5 @@ ro.hwui.layer_cache_size=64
 persist.oplus.display.vrr=0
 persist.log.tag.DmtpClient=S
 persist.log.tag.PerformanceManager=S
+# Samsung IRadio lacks QtiSimPhoneBookAdnRecordCache; use standard iccIOForApp.
+persist.vendor.radio.sim_contacts_from_iccio=true
