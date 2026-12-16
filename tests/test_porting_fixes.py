@@ -6582,3 +6582,18 @@ def test_a52sxq_init_rc_battery_sysfs_chowns():
     # DT2W gesture writes on boot_completed
     assert "write /proc/touchpanel/double_tap_enable 3" in rc
     assert "write /proc/touchpanel/double_tap_enable_indep 2" in rc
+    # 5.4-only BPF apex bind-mounts are gated on ro.kernel.version=5.4
+    gate = "on post-fs-data && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4"
+    assert gate in rc
+    gated = rc.split(gate, 1)[1].split("\non ", 1)[0]
+    for target in (
+        "netbpfload_a52sxq /apex/com.android.tethering/bin/netbpfload",
+        "libnetd_updatable_a52sxq.so /apex/com.android.tethering/lib64/libnetd_updatable.so",
+        "libservice-connectivity_a52sxq.so /apex/com.android.tethering/lib64/libservice-connectivity.so",
+    ):
+        assert target in gated
+        # and NOT in the ungated post-fs-data block that runs on every kernel
+        ungated = rc.split(
+            "on post-fs-data && property:ro.product.vendor.device=a52sxq\n", 1
+        )[1]
+        assert target not in ungated
