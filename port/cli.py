@@ -570,6 +570,7 @@ def apply_a52sxq_patches(
     oplus._install_a52sxq_face_unlock(ctx)
     oplus._install_a52sxq_vintf_manifest(ctx)
     oplus._install_a52sxq_dolby_c2(ctx)
+    oplus._install_a52sxq_oplus_charger(ctx)
     oplus._install_a52sxq_dolby(ctx)
     if not permissive:
         oplus._patch_a52sxq_selinux_enforcing(ctx)

@@ -23,3 +23,13 @@ which is built locally from upstream erofs-utils 1.8.10 (GPL-2.0-or-later,
 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git)
 with --enable-multithreading plus the upstream macOS pthread mutex fix,
 linked against AOSP libcutils fs_config/canned_fs_config and libselinux.
+
+The bundled device/a52sxq/bin/vendor.oplus.hardware.charger-V12-service is
+built from qzcs3/oplus-charger-hal (Apache-2.0,
+https://github.com/qzcs3/oplus-charger-hal, commit
+10a78aa8b9f4ad1fed1048ddcc40d2afd7e1da48), refined for the Galaxy A52s 5G:
+the Battery Settings charge limit is written to Samsung's batt_full_capacity
+sysfs node (new bypass::decideChargeLimit in BypassPolicy) so
+batt_slate_mode stays driven only by GameSpace bypass charging and MMI
+charger disable, avoiding fake cable unplugs. The node path is overridable
+via the OPLUS_CHARGER_FULL_CAP_NODE environment variable.

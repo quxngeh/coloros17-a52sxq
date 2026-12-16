@@ -5407,7 +5407,7 @@ def test_a52sxq_single_tap_aod_wiring():
     oplus = (repo / "port" / "oplus.py").read_text()
 
     assert "key 143 WAKEUP" in kl and "key 62    F4" in kl
-    post_fs = rc[rc.index("on post-fs-data") : rc.index("service ")]
+    post_fs = rc[rc.index("on post-fs &&") : rc.index("service ")]
     assert (
         "mount none /system/etc/a52sxq/sec_touchscreen.kl "
         "/vendor/usr/keylayout/sec_touchscreen.kl bind" in post_fs
@@ -6463,3 +6463,122 @@ def test_a52sxq_sim_reenable(tmp_path):
 
     # idempotent
     assert _patch_a52sxq_sim_reenable(str(tmp_path)) is False
+
+
+def test_install_a52sxq_oplus_charger(tmp_path):
+    from port.oplus import _install_a52sxq_oplus_charger
+
+    system_ext = tmp_path / "system_ext"
+    system_ext.mkdir()
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={"system_ext": str(system_ext)},
+        image_files={},
+        log=messages.append,
+    )
+    _install_a52sxq_oplus_charger(ctx)
+
+    bin_target = (
+        system_ext / "bin" / "hw" / "vendor.oplus.hardware.charger-V12-service"
+    )
+    assert bin_target.is_file()
+    assert bin_target.stat().st_mode & 0o777 == 0o755
+    assert bin_target.stat().st_size > 100000  # real ELF, not a placeholder
+
+    rc = system_ext / "etc" / "init" / "a52sxq_oplus_charger.rc"
+    rc_text = rc.read_text()
+    assert "service a52sxq_oplus_charger" in rc_text
+    assert "/system_ext/bin/hw/vendor.oplus.hardware.charger-V12-service" in rc_text
+    assert "class hal" in rc_text
+    assert "user system" in rc_text
+    assert "group system" in rc_text
+    assert "seclabel u:r:a52sxq_charger:s0" in rc_text
+    assert rc.stat().st_mode & 0o777 == 0o644
+
+    vintf = (
+        system_ext / "etc" / "vintf" / "manifest" / "a52sxq_oplus_charger.xml"
+    )
+    vintf_text = vintf.read_text()
+    assert '<manifest version="9.0" type="framework">' in vintf_text
+    assert "vendor.oplus.hardware.charger" in vintf_text
+    assert "ICharger/default" in vintf_text
+    assert "<version>12</version>" in vintf_text
+
+    fc = (system_ext / "etc" / "selinux" / "system_ext_file_contexts").read_text()
+    assert r"vendor\.oplus\.hardware\.charger-V12-service" in fc
+    assert "u:object_r:a52sxq_charger_exec:s0" in fc
+
+    sc = (
+        system_ext / "etc" / "selinux" / "system_ext_service_contexts"
+    ).read_text()
+    assert "vendor.oplus.hardware.charger.ICharger/default" in sc
+    assert "u:object_r:a52sxq_charger_service:s0" in sc
+
+    # idempotent: second run must not duplicate contexts entries
+    _install_a52sxq_oplus_charger(ctx)
+    fc2 = (system_ext / "etc" / "selinux" / "system_ext_file_contexts").read_text()
+    assert fc2.count("a52sxq_charger_exec") == 1
+    sc2 = (
+        system_ext / "etc" / "selinux" / "system_ext_service_contexts"
+    ).read_text()
+    assert sc2.count("vendor.oplus.hardware.charger.ICharger/default") == 1
+    assert any("oplus charger HAL" in m for m in messages)
+
+
+def test_a52sxq_charger_cil_rules():
+    from port.oplus import _A52SXQ_ENFORCING_CIL
+
+    cil = _A52SXQ_ENFORCING_CIL
+    assert "(type a52sxq_charger)" in cil
+    assert "(type a52sxq_charger_exec)" in cil
+    assert "(type a52sxq_charger_service)" in cil
+    assert "(typeattributeset domain (a52sxq_charger))" in cil
+    assert "(typeattributeset coredomain (a52sxq_charger))" in cil
+    assert "(typeattributeset system_file_type (a52sxq_charger_exec))" in cil
+    assert "(allow domain a52sxq_charger_service (service_manager (find)))" in cil
+    assert "(allow coredomain a52sxq_charger (binder (call transfer)))" in cil
+    assert "(typeattributeset service_manager_type (a52sxq_charger_service))" in cil
+    # init domain transition
+    assert "(allow init a52sxq_charger (process (transition" in cil
+    assert "(allow a52sxq_charger a52sxq_charger_exec (file (execute read open getattr map entrypoint)))" in cil
+    # servicemanager add/find
+    assert "(allow a52sxq_charger a52sxq_charger_service (service_manager (add find)))" in cil
+    # clients
+    for client in (
+        "system_server",
+        "system_app",
+        "platform_app",
+        "priv_app",
+        "hal_health_default",
+    ):
+        assert f"(allow {client} a52sxq_charger_service (service_manager (find)))" in cil
+        assert f"(allow {client} a52sxq_charger (binder (call transfer)))" in cil
+    # sysfs battery + netlink + property
+    assert "(allow a52sxq_charger sysfs_batteryinfo (file (read write open getattr)))" in cil
+    assert "netlink_kobject_uevent_socket" in cil
+    assert "property_socket" in cil
+
+
+def test_a52sxq_init_rc_battery_sysfs_chowns():
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    rc = open(
+        os.path.join(repo_root, "device", "a52sxq", "init", "init.a52sxq.rc")
+    ).read()
+    post_fs = rc.split("on post-fs &&", 1)[1].split("on post-fs-data", 1)[0]
+    post_fs_data = rc.split("on post-fs-data", 1)[1]
+    for node in (
+        "batt_full_capacity",
+        "batt_slate_mode",
+        "siop_level",
+        "charge_otg_control",
+    ):
+        chown = f"chown system system /sys/class/power_supply/battery/{node}"
+        chmod = f"chmod 0664 /sys/class/power_supply/battery/{node}"
+        # must be set in on post-fs, before class hal starts the charger service
+        assert chown in post_fs
+        assert chmod in post_fs
+        assert chown not in post_fs_data
+        assert chmod not in post_fs_data
+    # DT2W gesture writes on boot_completed
+    assert "write /proc/touchpanel/double_tap_enable 3" in rc
+    assert "write /proc/touchpanel/double_tap_enable_indep 2" in rc

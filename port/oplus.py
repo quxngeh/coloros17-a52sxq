@@ -8619,6 +8619,104 @@ def _extract_apk_v2_cert_hex(apk_path: str) -> str | None:
     return None
 
 
+_A52SXQ_OPLUS_CHARGER_RC = """service a52sxq_oplus_charger /system_ext/bin/hw/vendor.oplus.hardware.charger-V12-service
+    class hal
+    user system
+    group system
+    seclabel u:r:a52sxq_charger:s0
+"""
+
+_A52SXQ_OPLUS_CHARGER_VINTF = """<manifest version="9.0" type="framework">
+    <hal format="aidl">
+        <name>vendor.oplus.hardware.charger</name>
+        <version>12</version>
+        <fqname>ICharger/default</fqname>
+    </hal>
+</manifest>
+"""
+
+_A52SXQ_OPLUS_CHARGER_FILE_CONTEXT = (
+    r"/(system_ext|system/system_ext)/bin/hw/vendor\.oplus\.hardware\.charger-V12-service "
+    r"u:object_r:a52sxq_charger_exec:s0"
+)
+
+_A52SXQ_OPLUS_CHARGER_SERVICE_CONTEXT = (
+    "vendor.oplus.hardware.charger.ICharger/default            "
+    "u:object_r:a52sxq_charger_service:s0"
+)
+
+
+def _install_a52sxq_oplus_charger(ctx: PatchContext) -> None:
+    """Install the qzcs3/oplus-charger-hal ICharger AIDL service
+    (vendor.oplus.hardware.charger@12, refined to drive Samsung's
+    batt_full_capacity for the Settings charge limit instead of toggling
+    batt_slate_mode), its init service, VINTF manifest, service context and
+    SELinux file label."""
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not system_ext:
+        return
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    service_bin = os.path.join(
+        repo_root, "device", "a52sxq", "bin",
+        "vendor.oplus.hardware.charger-V12-service",
+    )
+    if not os.path.isfile(service_bin):
+        ctx.log("Skipping a52sxq oplus charger HAL install; binary missing")
+        return
+
+    bin_dir = os.path.join(system_ext, "bin", "hw")
+    os.makedirs(bin_dir, exist_ok=True)
+    bin_target = os.path.join(
+        bin_dir, "vendor.oplus.hardware.charger-V12-service"
+    )
+    fsops.copy_file(service_bin, bin_target)
+    os.chmod(bin_target, 0o755)
+
+    rc_target = os.path.join(
+        system_ext, "etc", "init", "a52sxq_oplus_charger.rc"
+    )
+    os.makedirs(os.path.dirname(rc_target), exist_ok=True)
+    with open(rc_target, "w") as f:
+        f.write(_A52SXQ_OPLUS_CHARGER_RC)
+    os.chmod(rc_target, 0o644)
+
+    vintf_target = os.path.join(
+        system_ext, "etc", "vintf", "manifest", "a52sxq_oplus_charger.xml"
+    )
+    os.makedirs(os.path.dirname(vintf_target), exist_ok=True)
+    with open(vintf_target, "w") as f:
+        f.write(_A52SXQ_OPLUS_CHARGER_VINTF)
+    os.chmod(vintf_target, 0o644)
+
+    fc_path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_file_contexts"
+    )
+    os.makedirs(os.path.dirname(fc_path), exist_ok=True)
+    existing = ""
+    if os.path.isfile(fc_path):
+        existing = open(fc_path).read()
+    if _A52SXQ_OPLUS_CHARGER_FILE_CONTEXT not in existing:
+        with open(fc_path, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(_A52SXQ_OPLUS_CHARGER_FILE_CONTEXT + "\n")
+
+    sc_path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_service_contexts"
+    )
+    os.makedirs(os.path.dirname(sc_path), exist_ok=True)
+    existing = ""
+    if os.path.isfile(sc_path):
+        existing = open(sc_path).read()
+    if "vendor.oplus.hardware.charger.ICharger/default" not in existing:
+        with open(sc_path, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(_A52SXQ_OPLUS_CHARGER_SERVICE_CONTEXT + "\n")
+
+    ctx.log("Installed a52sxq oplus charger HAL (ICharger/default)")
+
+
 _A52SXQ_ENFORCING_CIL = """\
 ; a52sxq enforcing sepolicy: stub display panel feature service + init
 ; helper domain + allow rules for AVCs observed on the permissive build.
@@ -8679,6 +8777,51 @@ _A52SXQ_ENFORCING_CIL = """\
 (allow platform_app sysfs_net (file (read open getattr)))
 (allow mediaprovider vendor_hal_perf2_service (service_manager (find)))
 (allow device_as_webcam vendor_hal_perf2_service (service_manager (find)))
+
+; qzcs3/oplus-charger-hal ICharger service domain.  Permissive for the first
+; enforcing builds: remaining AVCs land in a52sxq_boot_avcs.cil after
+; on-device validation.
+(type a52sxq_charger)
+(roletype object_r a52sxq_charger)
+(typeattributeset domain (a52sxq_charger))
+(typeattributeset coredomain (a52sxq_charger))
+(typepermissive a52sxq_charger)
+(type a52sxq_charger_exec)
+(roletype object_r a52sxq_charger_exec)
+(typeattributeset file_type (a52sxq_charger_exec))
+(typeattributeset exec_type (a52sxq_charger_exec))
+(typeattributeset system_file_type (a52sxq_charger_exec))
+(type a52sxq_charger_service)
+(roletype object_r a52sxq_charger_service)
+(typeattributeset service_manager_type (a52sxq_charger_service))
+(typeattributeset system_api_service (a52sxq_charger_service))
+(allow init a52sxq_charger_exec (file (execute read open getattr map execute_no_trans)))
+(allow init a52sxq_charger (process (transition rlimitinh siginh noatsecure)))
+(allow a52sxq_charger a52sxq_charger_exec (file (execute read open getattr map entrypoint)))
+(allow a52sxq_charger servicemanager (binder (call transfer)))
+(allow servicemanager a52sxq_charger (binder (call transfer)))
+(allow a52sxq_charger a52sxq_charger_service (service_manager (add find)))
+(allow system_server a52sxq_charger_service (service_manager (find)))
+(allow system_server a52sxq_charger (binder (call transfer)))
+(allow system_app a52sxq_charger_service (service_manager (find)))
+(allow system_app a52sxq_charger (binder (call transfer)))
+(allow platform_app a52sxq_charger_service (service_manager (find)))
+(allow platform_app a52sxq_charger (binder (call transfer)))
+(allow priv_app a52sxq_charger_service (service_manager (find)))
+(allow priv_app a52sxq_charger (binder (call transfer)))
+(allow hal_health_default a52sxq_charger_service (service_manager (find)))
+(allow hal_health_default a52sxq_charger (binder (call transfer)))
+(allow domain a52sxq_charger_service (service_manager (find)))
+(allow coredomain a52sxq_charger (binder (call transfer)))
+(allow a52sxq_charger sysfs_batteryinfo (file (read write open getattr)))
+(allow a52sxq_charger sysfs_batteryinfo (dir (search)))
+(allow a52sxq_charger sysfs (file (read write open getattr)))
+(allow a52sxq_charger sysfs (dir (search)))
+(allow a52sxq_charger self (netlink_kobject_uevent_socket (create bind read write setopt getopt)))
+(allow a52sxq_charger property_socket (sock_file (write)))
+(allow a52sxq_charger init (unix_stream_socket (connectto)))
+(allow a52sxq_charger system_prop (file (read open getattr map)))
+(allow a52sxq_charger vendor_system_prop (file (read open getattr map)))
 """
 
 
