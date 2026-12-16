@@ -111,3 +111,4 @@ persist.log.tag.DmtpClient=S
 persist.log.tag.PerformanceManager=S
 # Samsung IRadio lacks QtiSimPhoneBookAdnRecordCache; use standard iccIOForApp.
 persist.vendor.radio.sim_contacts_from_iccio=true
+persist.sys.pkwallet.support=false

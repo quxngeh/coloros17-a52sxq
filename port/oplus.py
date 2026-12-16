@@ -2170,6 +2170,29 @@ def _patch_a52sxq_ims_ext(ctx: PatchContext) -> None:
         ctx.log("Skipped unsupported OPLUS VoPS query on a52sxq")
 
 
+def _remove_a52sxq_wallet_quicklaunch(ctx: PatchContext) -> None:
+    """Remove the OnePlus Wallet double-click-power quick-launch config.
+
+    OplusWalletConfigParser only enables mWalletQuickLaunch when
+    my_region/etc/extension/default_wallet_configuration.xml exists; dropping
+    it (plus persist.sys.pkwallet.support=false in system.prop) keeps the
+    power button double-press on the stock camera/gesture path."""
+    removed = []
+    for part, root in ctx.partition_dirs.items():
+        if not part.startswith("my_"):
+            continue
+        target = os.path.join(
+            root, "etc", "extension", "default_wallet_configuration.xml"
+        )
+        if os.path.isfile(target):
+            fsops.rmrf(target)
+            removed.append(part)
+    if removed:
+        ctx.log(
+            "Removed default_wallet_configuration.xml from " + ", ".join(removed)
+        )
+
+
 def _patch_a52sxq_carrier_config(ctx: PatchContext) -> None:
     my_region = ctx.partition_dirs.get("my_region")
     if not my_region:
@@ -8831,6 +8854,14 @@ _A52SXQ_ENFORCING_CIL = """\
 (allow hal_power_default platform_app (process (setsched)))
 (allow system_app sysfs_battery (dir (search)))
 (allow system_app sysfs_battery (file (read open getattr)))
+(allow hal_power_default sysfs_devices_system_cpu (file (read write open getattr)))
+(allow hal_power_default sysfs_devices_system_cpu (dir (search read open getattr)))
+(allow init sysfs_devices_system_cpu (file (read write open getattr)))
+(allow init sysfs_zram (file (read write open getattr)))
+(allow init sysfs_lru_gen_enabled (file (read write open getattr)))
+(allow init proc (file (read write open getattr)))
+(allow system_server binderfs_logs_transactions (file (read open getattr)))
+(allow system_server binderfs_logs_transactions (dir (search read open getattr)))
 """
 
 
@@ -10089,7 +10120,6 @@ def _patch_oos17_frameworks(
 
         def edit_oplus(out_dir: str) -> bool:
             changed = _replace_wait_for_service(out_dir)
-            changed = _patch_oplus_battery_service(out_dir, ctx.log) or changed
             changed = _patch_a52sxq_udfps_bridge(out_dir) or changed
             changed = _patch_a52sxq_plus_key_chord(out_dir) or changed
             changed = _patch_a52sxq_raise_to_wake(out_dir) or changed

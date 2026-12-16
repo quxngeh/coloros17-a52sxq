@@ -577,6 +577,7 @@ def apply_a52sxq_patches(
     oplus._patch_a52sxq_global_gms(ctx)
     oplus._patch_a52sxq_usb_init(ctx)
     oplus._patch_a52sxq_carrier_config(ctx)
+    oplus._remove_a52sxq_wallet_quicklaunch(ctx)
     oplus._install_a52sxq_ringtones(ctx)
     oplus._fix_oplus_opex_avbkey(ctx)
     oplus._apply_a52sxq_device_info(ctx)
@@ -619,6 +620,7 @@ def apply_a52sxq_patches(
     for cfg_name in (
         "display_id_4630947232161729154.xml",
         "powerhint_a52sxq.json",
+        "powerhint_a52sxq_612.json",
         "libdrm_fod.so",
         "sec_touchscreen.kl",
     ):

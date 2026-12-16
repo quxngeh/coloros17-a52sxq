@@ -6610,3 +6610,104 @@ def test_a52sxq_init_rc_battery_sysfs_chowns():
             "on post-fs-data && property:ro.product.vendor.device=a52sxq\n", 1
         )[1]
         assert target not in ungated
+
+
+def test_a52sxq_battery_service_not_stubbed():
+    """OplusBatteryServiceFeature.ensureConnect()Z must stay stock so the
+    battery service reaches the live ICharger HAL (battery health, charge
+    limit). The defensive stubs broke every ICharger call."""
+    repo = Path(__file__).resolve().parents[1]
+    src = (repo / "port" / "oplus.py").read_text()
+    edit_oplus = src[src.index("def edit_oplus(out_dir: str) -> bool:"):]
+    edit_oplus = edit_oplus[: edit_oplus.index("return changed")]
+    assert "_patch_oplus_battery_service" not in edit_oplus
+
+
+def test_a52sxq_powerhint_612():
+    repo = Path(__file__).resolve().parents[1]
+    import json as _json
+
+    d = _json.loads(
+        (repo / "device" / "a52sxq" / "etc" / "powerhint_a52sxq_612.json").read_text()
+    )
+    names = {n["Name"] for n in d["Nodes"]}
+    # no broken 5.4 cpu-*-bw devfreq nodes remain
+    for n in d["Nodes"]:
+        assert "soc:qcom,cpu-cpu-llcc-bw" not in n["Path"]
+        assert "soc:qcom,cpu-llcc-ddr-bw" not in n["Path"]
+    for required in (
+        "DDRBoostFreq",
+        "LLCCBoostFreq",
+        "DDRBWHystTriggerCount",
+        "DDRBWHistMemory",
+        "DDRBWHystLength",
+        "LLCCBWHystTriggerCount",
+        "LLCCBWHistMemory",
+        "LLCCBWHystLength",
+    ):
+        assert required in names
+    # every action references a declared node
+    refs = {a["Node"] for a in d["Actions"]}
+    assert refs <= names
+    boosts = {
+        (a["PowerHint"], a["Node"]): a["Value"]
+        for a in d["Actions"]
+        if "BoostFreq" in a["Node"]
+    }
+    assert boosts[("INTERACTION", "DDRBoostFreq")] == "1353000"
+    assert boosts[("INTERACTION", "LLCCBoostFreq")] == "600000"
+    assert boosts[("LAUNCH", "DDRBoostFreq")] == "1708000"
+    assert boosts[("LAUNCH", "LLCCBoostFreq")] == "806000"
+    assert boosts[("CAMERA_LAUNCH", "DDRBoostFreq")] == "1708000"
+    # 5.4 powerhint untouched as fallback
+    d54 = _json.loads(
+        (repo / "device" / "a52sxq" / "etc" / "powerhint_a52sxq.json").read_text()
+    )
+    assert any("cpu-cpu-llcc-bw" in n["Path"] for n in d54["Nodes"])
+
+
+def test_a52sxq_init_rc_612_perf():
+    repo = Path(__file__).resolve().parents[1]
+    rc = (repo / "device" / "a52sxq" / "init" / "init.a52sxq.rc").read_text()
+    gate = "property:ro.kernel.version=6.12"
+    assert gate in rc
+    assert "powerhint_a52sxq_612.json /vendor/etc/powerhint.json bind" in rc
+    assert "write /sys/block/zram0/comp_algorithm lz4" in rc
+    boot = rc[rc.index("on property:sys.boot_completed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"):]
+    for line in (
+        "write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor walt",
+        "write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor walt",
+        "write /sys/devices/system/cpu/cpu7/cpufreq/scaling_governor walt",
+        'write /proc/sys/walt/sched_downmigrate "70 75"',
+        'write /proc/sys/walt/sched_upmigrate "80 85"',
+        "write /proc/sys/walt/input_boost/input_boost_ms 80",
+        "write /sys/kernel/mm/lru_gen/enabled y",
+        "write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1",
+        "write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1",
+    ):
+        assert line in boot
+
+
+def test_a52sxq_wallet_quicklaunch_removed(tmp_path):
+    from port.oplus import _remove_a52sxq_wallet_quicklaunch
+
+    my_region = tmp_path / "my_region"
+    ext = my_region / "etc" / "extension"
+    ext.mkdir(parents=True)
+    xml = ext / "default_wallet_configuration.xml"
+    xml.write_text("<wallet/>")
+    other = ext / "oplus_carrier_config.xml"
+    other.write_text("<carrier/>")
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={"my_region": str(my_region)},
+        image_files={},
+        log=messages.append,
+    )
+    _remove_a52sxq_wallet_quicklaunch(ctx)
+    assert not xml.exists()
+    assert other.exists()  # unrelated extension xmls untouched
+    # system.prop disables wallet support as well
+    repo = Path(__file__).resolve().parents[1]
+    props = (repo / "device" / "a52sxq" / "system.prop").read_text()
+    assert "persist.sys.pkwallet.support=false" in props
