@@ -2811,8 +2811,8 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         partition_dirs, str(work), with_aperture=False, log=lambda m: None
     )
 
-    # CN widget picker is debloated unless --cn-cards
-    assert not (Path(stage_system) / "my_stock/app/AssistantScreen").exists()
+    # CN widget picker is kept by default (--no-cn-cards removes it)
+    assert (Path(stage_system) / "my_stock/app/AssistantScreen").is_dir()
     staged_perf = Path(stage_system) / "system/system_ext/etc/init/perfservice.rc"
     assert staged_perf.read_text() == service + "    disabled\n" + rest
     assert perf_rc.read_text() == service + rest
@@ -2894,11 +2894,11 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         str(work2),
         with_aperture=False,
         permissive=True,
-        cn_cards=True,
+        cn_cards=False,
         log=lambda m: None,
     )
     assert "binary.patch_init" in calls
-    assert (work2 / "stage/system/my_stock/app/AssistantScreen").is_dir()
+    assert not (work2 / "stage/system/my_stock/app/AssistantScreen").exists()
 
 
 def test_a52sxq_build_twrp_zip_allow_oversize(tmp_path):
@@ -5143,7 +5143,9 @@ def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
             continue
         dst2 = tmp_path / f"uah-{libdir}.so"
         shutil.copy(src, dst2)
-        assert _patch_uah_log_tags(ctx, str(dst2))
+        # stage may already be patched (post-build); what matters is the
+        # end state, not whether this run had to change bytes
+        _patch_uah_log_tags(ctx, str(dst2))
         d = dst2.read_bytes()
         assert b"[UAH_CLIENT]\x00" not in d
         assert b"[UAH_CLIENT_WRAPPER]\x00" not in d
@@ -5650,8 +5652,10 @@ def test_a52sxq_boot_setup_neuters_ota_but_keeps_version_card():
     for line in script.splitlines():
         if "com.oplus.ota" in line and ("disable-user" in line or "uninstall" in line):
             raise AssertionError(line)
-    debloat = script[script.index("for pkg in com.coloros.assistantscreen"):]
+    debloat = script[script.index("for pkg in com.baidu.input_oppo"):]
     assert "com.oplus.ota " not in debloat[: debloat.index("done")]
+    assert "com.coloros.assistantscreen" not in debloat[: debloat.index("done")]
+    assert "com.nearme.instant.card" not in debloat[: debloat.index("done")]
     port = (root / "port/cli.py").read_text()
     assert "system_ext/app/OTA" not in port
 
@@ -5667,10 +5671,15 @@ def test_a52sxq_boot_setup_keeps_live_alerts_engine():
         line for line in script.splitlines() if "disable" in line
     ]
     assert not any("com.oplus.pantanal.ums" in line for line in disable_lines)
-    debloat = script[script.index("for pkg in com.coloros.assistantscreen"):]
+    debloat = script[script.index("for pkg in com.baidu.input_oppo"):]
     debloat = debloat[: debloat.index("done")]
     assert "com.oplus.pantanal.ums" not in debloat
     assert "pm enable com.oplus.pantanal.ums" in script
+    # home-screen widget apps are never disabled and get re-enabled on boot
+    assert "com.coloros.assistantscreen" not in debloat
+    assert "com.nearme.instant.card" not in debloat
+    assert "pm enable com.coloros.assistantscreen" in script
+    assert "pm enable com.nearme.instant.card" in script
 
 
 def test_patch_megvii_thread_priority_only_touches_setprio_calls():

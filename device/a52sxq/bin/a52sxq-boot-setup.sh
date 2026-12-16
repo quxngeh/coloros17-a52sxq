@@ -123,7 +123,7 @@ done
 /system/bin/settings put secure no_frozen "$cur_nf" 2>/dev/null || true
 
 # Reversible CN-only service debloat (re-enable any time with pm enable)
-for pkg in com.coloros.assistantscreen com.baidu.input_oppo com.heytap.mcs com.nearme.instant.card com.oppo.instant.local.service com.coloros.regservice com.oppo.ctautoregist com.heytap.quicksearchbox com.oplus.metis com.oplus.deepthinker com.heytap.health com.finshell.wallet com.oplus.keyboard andes.oplus.documentsreader com.heytap.reader com.sohu.inputmethod.sogouoem com.oplus.consumerIRApp; do
+for pkg in com.baidu.input_oppo com.heytap.mcs com.oppo.instant.local.service com.coloros.regservice com.oppo.ctautoregist com.heytap.quicksearchbox com.oplus.metis com.oplus.deepthinker com.heytap.health com.finshell.wallet com.oplus.keyboard andes.oplus.documentsreader com.heytap.reader com.sohu.inputmethod.sogouoem com.oplus.consumerIRApp; do
     pm disable-user --user 0 $pkg 2>/dev/null || true
 done
 
@@ -131,6 +131,11 @@ done
 # the lock screen "Add widget" card list. Older builds disabled it here, and
 # that state survives reflashing in /data, so turn it back on.
 pm enable com.oplus.pantanal.ums 2>/dev/null || true
+
+# ColorOS home-screen widgets (Card Store + Card Service): keep enabled and
+# re-enable on dirty flashes from older builds that disabled them in /data.
+pm enable com.coloros.assistantscreen 2>/dev/null || true
+pm enable com.nearme.instant.card 2>/dev/null || true
 
 # Software update (com.oplus.ota) cannot update this port. Removing the app
 # also removes the ColorOS version card in About device, because Settings only

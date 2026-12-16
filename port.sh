@@ -18,6 +18,7 @@ Options:
   --release           public build: ADB off by default, no debug props, no ADB key
   --no-aperture       skip bundling LineageOS Aperture camera
   --cn-cards          keep the ColorOS CN widget picker (Quick Glance + cards)
+  --no-cn-cards       remove Quick Glance and Intelligent Service Framework
   --allow-oversize    bypass super budget check
   --bundle <dir>      vendor/odm/boot/dtbo/vendor_boot/vbmeta(_system) images to
                       flash as-is (default: a52sxq_stock/bundle when it exists)
@@ -44,7 +45,7 @@ while [ $# -gt 0 ]; do
             WORK_DIR="$2"; shift 2 ;;
         --work-dir=*)
             WORK_DIR="${1#*=}"; shift ;;
-        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--no-bundle|--cn-cards)
+        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--no-bundle|--cn-cards|--no-cn-cards)
             EXTRA_ARGS+=("$1"); shift ;;
         --bundle)
             EXTRA_ARGS+=(--bundle "$2"); shift 2 ;;

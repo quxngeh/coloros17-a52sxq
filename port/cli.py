@@ -64,7 +64,7 @@ A52SXQ_PARTITIONS = (
 
 # ColorOS CN widget picker: Quick Glance hosts the launcher's Card Store
 # (Widgets button), and the Intelligent Service Framework renders its cards.
-# Debloated by default; --cn-cards keeps both.
+# Kept by default; --no-cn-cards removes both.
 CN_CARD_PATHS = (
     "my_stock/app/AssistantScreen",
     "my_stock/app/CardService",
@@ -369,7 +369,7 @@ def apply_a52sxq_patches(
     adb_pubkey: str | None = None,
     permissive: bool = False,
     release: bool = False,
-    cn_cards: bool = False,
+    cn_cards: bool = True,
     log=default_log,
 ) -> tuple[str, str]:
     """Assembles the direct a52sxq stage tree and applies only the verified
@@ -1585,8 +1585,17 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--cn-cards",
+        dest="cn_cards",
         action="store_true",
+        default=True,
         help="keep Quick Glance and the Intelligent Service Framework "
+        "(default; backwards-compatible no-op)",
+    )
+    parser.add_argument(
+        "--no-cn-cards",
+        dest="cn_cards",
+        action="store_false",
+        help="remove Quick Glance and Intelligent Service Framework "
         "(ColorOS CN widget picker and cards)",
     )
     parser.add_argument(
