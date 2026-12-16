@@ -112,3 +112,45 @@ persist.log.tag.PerformanceManager=S
 # Samsung IRadio lacks QtiSimPhoneBookAdnRecordCache; use standard iccIOForApp.
 persist.vendor.radio.sim_contacts_from_iccio=true
 persist.sys.pkwallet.support=false
+
+# Disable OnePlus UltraHDR / EDR UI dimming (A52s panel has no HDR HBM boost)
+persist.sys.feature.uhdr.support=false
+persist.sys.feature.support.edrlistener=false
+persist.sys.feature.localhdr_version=0
+persist.sys.feature.hdr_vision_app=0
+persist.sys.feature.dolby_vision=0
+persist.sys.feature.dolby_vision_app=0
+vendor.display.enable_uidimming_primary=0
+vendor.display.force_tonemapping=0
+
+# Silence dead Oplus-only HALs / non-fatal telemetry
+persist.log.tag.UAH_CLIENT=S
+persist.log.tag.UAH_CLIENT_WRAPPER=S
+persist.log.tag.URCCFramework-lib-vendor=S
+persist.log.tag.OplusWifiHalService=S
+persist.log.tag.ColorTouchNodeManagerService=S
+persist.log.tag.LinkPower=S
+persist.log.tag.OplusMediaMonitor=S
+persist.log.tag.ANDR-PERF-UTIL=S
+persist.log.tag.ANDR-PERF-RESOURCEQS=S
+persist.log.tag.OplusCustomizeRestrictionManagerService=S
+persist.log.tag.OplusGestureAnimationManagerPolicy=S
+persist.log.tag.OplusStorageManagerFeature=S
+persist.log.tag.OplusMemoryJobRestriction=S
+persist.log.tag.OplusWhiteListCache=S
+persist.log.tag.OplusBlurParam=S
+persist.log.tag.UserAwareMgr=S
+persist.log.tag.OPS_SERVICE=S
+persist.log.tag.Athena=S
+persist.log.tag.OplusSurfaceFlinger=S
+
+# Chatty tags where real errors stay visible
+persist.log.tag.CHIUSECASE=E
+persist.log.tag.CamX=E
+persist.log.tag.SystemUi--Media=W
+persist.log.tag.OplusWifiSarManager=W
+persist.log.tag.OplusKeyguardBottomAreaViewBinder=W
+persist.log.tag.OplusPowerManagerHelper=W
+persist.log.tag.OplusDisplayStateMonitor=W
+persist.log.tag.bt_device_interop=W
+persist.log.tag.mgulk=E

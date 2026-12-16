@@ -5079,6 +5079,141 @@ def test_patch_a52sxq_noisy_services_and_logs(tmp_path):
 
 
 
+def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
+    """Binary patches run against temp copies of the real staged libs:
+    correct bytes land at the verified offsets, and a second run is a no-op."""
+    import shutil
+
+    import pytest
+
+    from port.oplus import (
+        _patch_arm64_sret_stub,
+        _patch_uah_client64,
+        _patch_uah_log_tags,
+    )
+
+    repo = Path(__file__).resolve().parents[1]
+    stage = repo / "tmp/a52sxq_port/stage/system/system/system_ext"
+    if not (stage / "lib64/libupdateprof.qti.so").is_file():
+        pytest.skip("staged system_ext libs not present")
+
+    class _Ctx:
+        def __init__(self):
+            self.logs = []
+
+        def log(self, msg):
+            self.logs.append(msg)
+
+    ctx = _Ctx()
+
+    # getQspmhalViaSnapdragonServices sret-stub: target prologue becomes
+    # stp xzr, xzr, [x8]; ret at the branch target.
+    for lib, target_off in (
+        ("libupdateprof.qti.so", 0x47D0),
+        ("libtrigger-handler.so", 0x3A00),
+    ):
+        dst = tmp_path / lib
+        shutil.copy(stage / "lib64" / lib, dst)
+        assert _patch_arm64_sret_stub(
+            ctx, str(dst), "_Z31getQspmhalViaSnapdragonServicesv"
+        )
+        data = dst.read_bytes()
+        assert data[target_off : target_off + 8] == bytes.fromhex("ff7d00a9c0035fd6"), lib
+        size_after = dst.stat().st_size
+        assert _patch_arm64_sret_stub(
+            ctx, str(dst), "_Z31getQspmhalViaSnapdragonServicesv"
+        )
+        assert dst.stat().st_size == size_after
+        assert dst.read_bytes()[target_off : target_off + 8] == bytes.fromhex("ff7d00a9c0035fd6")
+
+    # liboplus-uah-client: link-to-death -> mov w0, #-1; ret at 0x1a454,
+    # urcc_get_hal -> ret at 0xde24, and bracketed tags de-bracketed.
+    dst = tmp_path / "liboplus-uah-client.so"
+    shutil.copy(stage / "lib64" / "liboplus-uah-client.so", dst)
+    assert _patch_uah_client64(ctx, str(dst))
+    data = dst.read_bytes()
+    assert data[0x1A454 : 0x1A454 + 8] == bytes.fromhex("00008012c0035fd6")
+    assert data[0xDE24 : 0xDE24 + 8] == bytes.fromhex("c0035fd6ffc301d1")
+    assert _patch_uah_client64(ctx, str(dst))  # idempotent
+    assert dst.read_bytes()[0x1A454 : 0x1A454 + 8] == bytes.fromhex("00008012c0035fd6")
+
+    for libdir in ("lib64", "lib"):
+        src = stage / libdir / "liboplus-uah-client.so"
+        if not src.is_file():
+            continue
+        dst2 = tmp_path / f"uah-{libdir}.so"
+        shutil.copy(src, dst2)
+        assert _patch_uah_log_tags(ctx, str(dst2))
+        d = dst2.read_bytes()
+        assert b"[UAH_CLIENT]\x00" not in d
+        assert b"[UAH_CLIENT_WRAPPER]\x00" not in d
+        assert b"UAH_CLIENT\x00\x00\x00" in d
+        assert b"UAH_CLIENT_WRAPPER\x00\x00\x00" in d
+        # length-preserving
+        assert len(d) == src.stat().st_size
+
+
+def test_a52sxq_hdr_edr_and_log_tag_props():
+    import re
+
+    repo = Path(__file__).resolve().parents[1]
+    props = (repo / "device/a52sxq/system.prop").read_text()
+    for key, val in (
+        ("persist.sys.feature.uhdr.support", "false"),
+        ("persist.sys.feature.support.edrlistener", "false"),
+        ("persist.sys.feature.localhdr_version", "0"),
+        ("persist.sys.feature.hdr_vision_app", "0"),
+        ("persist.sys.feature.dolby_vision", "0"),
+        ("persist.sys.feature.dolby_vision_app", "0"),
+        ("vendor.display.enable_uidimming_primary", "0"),
+        ("vendor.display.force_tonemapping", "0"),
+    ):
+        assert f"{key}={val}" in props
+    for tag in (
+        "persist.log.tag.UAH_CLIENT=S",
+        "persist.log.tag.UAH_CLIENT_WRAPPER=S",
+        "persist.log.tag.URCCFramework-lib-vendor=S",
+        "persist.log.tag.CHIUSECASE=E",
+        "persist.log.tag.CamX=E",
+        "persist.log.tag.mgulk=E",
+        "persist.log.tag.SystemUi--Media=W",
+    ):
+        assert tag in props
+    # all prop keys use strictly valid Android property characters
+    keys = [
+        line.split("=", 1)[0].strip()
+        for line in props.splitlines()
+        if "=" in line and not line.strip().startswith("#")
+    ]
+    for key in keys:
+        assert re.fullmatch(r"[a-zA-Z0-9._-]+", key), key
+    assert len(keys) == len(set(keys)), "duplicate prop keys"
+
+    # same 8 HDR/EDR props are setprop'd in post-fs-data for dirty flashes
+    rc = (repo / "device/a52sxq/init/init.a52sxq.rc").read_text()
+    block = rc.split(
+        "on post-fs-data && property:ro.product.vendor.device=a52sxq\n", 1
+    )[1]
+    for key in (
+        "persist.sys.feature.uhdr.support",
+        "persist.sys.feature.support.edrlistener",
+        "persist.sys.feature.localhdr_version",
+        "persist.sys.feature.hdr_vision_app",
+        "persist.sys.feature.dolby_vision",
+        "persist.sys.feature.dolby_vision_app",
+        "vendor.display.enable_uidimming_primary",
+        "vendor.display.force_tonemapping",
+    ):
+        assert f"setprop {key} " in block
+
+    # Action Button right-edge animation persisted on every boot
+    boot_setup = (repo / "device/a52sxq/bin/a52sxq-boot-setup.sh").read_text()
+    assert "settings put global action_button_position_direction 1" in boot_setup
+
+
+
+
+
 def test_a52sxq_powerhint_config_valid_and_mounted():
     import json
 

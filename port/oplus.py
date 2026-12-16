@@ -4,6 +4,7 @@ import io
 import os
 import re
 import shutil
+import struct
 import tempfile
 import zipfile
 from collections.abc import Iterable
@@ -12,7 +13,7 @@ from port.core import fsops
 from port.fs import unpack_filesystem
 from port.fs.ext4 import Ext4Error, Ext4Filesystem
 
-from port.core.binary import hexpatch, patch_elf_symbol
+from port.core.binary import hexpatch, patch_elf_symbol, _elf64_symbol_file_offset
 from port.core.context import PatchContext
 from port.core.framework import edit_framework
 
@@ -9635,6 +9636,131 @@ def _patch_a52sxq_osense_memory_thresholds(ctx: PatchContext) -> None:
     ctx.log(f"Osense: scaled {count} 6 GB memory thresholds for a52sxq")
 
 
+def _arm64_b_target(insn_off: int, word: int) -> int:
+    imm26 = word & 0x3FFFFFF
+    if imm26 & 0x2000000:
+        imm26 -= 0x4000000
+    return insn_off + (imm26 << 2)
+
+
+def _patch_arm64_sret_stub(ctx: PatchContext, filepath: str, symbol_name: str) -> bool:
+    """Neutralize a function exported through a `bti c; b <target>` thunk by
+    overwriting the target prologue with `stp xzr, xzr, [x8]; ret` (returns a
+    zeroed std::shared_ptr via the sret pointer in x8), so callers of
+    getQspmhalViaSnapdragonServices() instantly get an empty shared_ptr
+    instead of entering the 1-second ISnapdragonServices retry loop."""
+    if not os.path.isfile(filepath):
+        ctx.log(f"sret-stub: {filepath} not found")
+        return False
+    with open(filepath, "rb+") as f:
+        data = f.read()
+        off = _elf64_symbol_file_offset(data, symbol_name)
+        if off is None or off + 8 > len(data):
+            ctx.log(f"sret-stub: {symbol_name} not found in {filepath}")
+            return False
+        w0, w1 = struct.unpack_from("<II", data, off)
+        if w0 != 0xD503245F or (w1 & 0xFC000000) != 0x14000000:
+            ctx.log(f"sret-stub: {symbol_name} is not a bti+b thunk in {filepath}")
+            return False
+        target = _arm64_b_target(off + 4, w1)
+        patch = bytes.fromhex("ff7d00a9c0035fd6")
+        if target + len(patch) > len(data):
+            ctx.log(f"sret-stub: target out of range in {filepath}")
+            return False
+        if data[target : target + len(patch)] == patch:
+            return True  # already patched
+        if data[target : target + 4] != bytes.fromhex("3f2303d5"):
+            ctx.log(f"sret-stub: target lacks paciasp in {filepath}")
+            return False
+        f.seek(target)
+        f.write(patch)
+    ctx.log(f"sret-stub: patched {symbol_name} in {os.path.basename(filepath)}")
+    return True
+
+
+def _patch_uah_client64(ctx: PatchContext, filepath: str) -> bool:
+    """Kill IUrcc binder probing in liboplus-uah-client.so (arm64):
+    uahInit's 2nd bl enters uah_get_urcc_hal_and_link_to_death (probe +
+    link-to-death loop) -> `mov w0, #-1; ret`, and urcc_get_hal (sitting
+    right after the urccResCtlRequest thunk) -> bare `ret` so every
+    urccResCtlRequest no-ops instead of spamming binder transactions."""
+    if not os.path.isfile(filepath):
+        ctx.log(f"uah-client: {filepath} not found")
+        return False
+    ok = True
+    with open(filepath, "rb+") as f:
+        data = f.read()
+        # 1. uah_get_urcc_hal_and_link_to_death via uahInit's 2nd bl
+        init_off = _elf64_symbol_file_offset(data, "uahInit")
+        if init_off is None or init_off + 0x40 > len(data):
+            ctx.log(f"uah-client: uahInit not found in {filepath}")
+            ok = False
+        else:
+            bls = []
+            for i in range(0, 0x40, 4):
+                (w,) = struct.unpack_from("<I", data, init_off + i)
+                if (w >> 26) == 0x25:
+                    bls.append((init_off + i, _arm64_b_target(init_off + i, w)))
+            patch = bytes.fromhex("00008012c0035fd6")
+            if len(bls) < 2:
+                ctx.log(f"uah-client: uahInit has <2 bl in {filepath}")
+                ok = False
+            else:
+                target = bls[1][1]
+                if target + len(patch) > len(data):
+                    ok = False
+                elif data[target : target + len(patch)] == patch:
+                    pass  # already patched
+                elif data[target : target + 4] == bytes.fromhex("3f2303d5"):
+                    f.seek(target)
+                    f.write(patch)
+                    ctx.log("uah-client: uah_get_urcc_hal_and_link_to_death stubbed")
+                else:
+                    ctx.log("uah-client: link_to_death target lacks paciasp")
+                    ok = False
+        # 2. urcc_get_hal right after the urccResCtlRequest thunk (+0x14)
+        sym = "_ZN13urccHalclient17urccResCtlRequestEiiRNSt3__14listIN9UahClient8ResourceENS0_9allocatorIS3_EEEEii"
+        thunk = _elf64_symbol_file_offset(data, sym)
+        if thunk is None or thunk + 0x1C > len(data):
+            ctx.log(f"uah-client: urccResCtlRequest not found in {filepath}")
+            ok = False
+        else:
+            gh = thunk + 0x14
+            if data[gh : gh + 4] == bytes.fromhex("c0035fd6"):
+                pass  # already patched
+            elif data[gh : gh + 8] == bytes.fromhex("3f2303d5ffc301d1"):
+                f.seek(gh)
+                f.write(bytes.fromhex("c0035fd6"))
+                ctx.log("uah-client: urcc_get_hal stubbed to ret")
+            else:
+                ctx.log("uah-client: urcc_get_hal prologue mismatch")
+                ok = False
+    return ok
+
+
+def _patch_uah_log_tags(ctx: PatchContext, filepath: str) -> bool:
+    """Strip the brackets from the [UAH_CLIENT] / [UAH_CLIENT_WRAPPER] log
+    tags: Android property names cannot contain '[' or ']', so the bracketed
+    tags can never be silenced via persist.log.tag.*. Length-preserving."""
+    if not os.path.isfile(filepath):
+        return False
+    with open(filepath, "rb+") as f:
+        data = f.read()
+        changed = False
+        for orig, repl in (
+            (b"[UAH_CLIENT]\x00", b"UAH_CLIENT\x00\x00\x00"),
+            (b"[UAH_CLIENT_WRAPPER]\x00", b"UAH_CLIENT_WRAPPER\x00\x00\x00"),
+        ):
+            if orig in data:
+                idx = data.find(orig)
+                f.seek(idx)
+                f.write(repl)
+                changed = True
+    if changed:
+        ctx.log(f"uah-client: de-bracketed log tags in {os.path.basename(filepath)}")
+    return changed
+
+
 def _patch_a52sxq_noisy_services_and_logs(ctx: PatchContext) -> None:
     system = ctx.system_root()
     system_ext = ctx.partition_dirs.get("system_ext")
@@ -9681,6 +9807,24 @@ def _patch_a52sxq_noisy_services_and_logs(ctx: PatchContext) -> None:
             "_ZN7android18SchedAssistExtImpl28binderSetThreadUxFlagByIoctlEii",
             "00008012C0035FD6",
         )
+
+        # #13: ISnapdragonServices 1s infinite retry loop (service never exists).
+        for lib in ("libupdateprof.qti.so", "libtrigger-handler.so"):
+            _patch_arm64_sret_stub(
+                ctx,
+                os.path.join(system_ext, "lib64", lib),
+                "_Z31getQspmhalViaSnapdragonServicesv",
+            )
+
+        # #14: IUrcc binder probing + un-silenceable bracketed log tags.
+        _patch_uah_client64(
+            ctx, os.path.join(system_ext, "lib64", "liboplus-uah-client.so")
+        )
+        for libdir in ("lib64", "lib"):
+            _patch_uah_log_tags(
+                ctx,
+                os.path.join(system_ext, libdir, "liboplus-uah-client.so"),
+            )
 
     # #10: silence servicemanager BinderStats spam when /dev/binder_stats is absent.
     servicemanager = os.path.join(system, "bin", "servicemanager")

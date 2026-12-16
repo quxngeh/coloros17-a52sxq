@@ -15,6 +15,8 @@ if ! pm path com.coloros.bootreg >/dev/null 2>&1; then
 fi
 /system/bin/settings put system key_is_open_prevent_mode 0
 /system/bin/settings put system oplus_customize_prevent_misoperation_enabled 0
+# Action Button (Plus Key) aura/splash animations from the right edge (A52s keys are on the right).
+/system/bin/settings put global action_button_position_direction 1
 
 if [ -b /dev/block/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
     cur_zram="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
