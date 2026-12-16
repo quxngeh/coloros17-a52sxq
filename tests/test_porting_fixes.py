@@ -6502,6 +6502,12 @@ def test_a52sxq_imsstack_seapp_contexts(tmp_path):
     assert seapp2.count("name=com.android.imsstack") == 1
 
 
+def test_a52sxq_imsmedia_scheduling_policy_cil():
+    repo = Path(__file__).resolve().parents[1]
+    cil = (repo / "device" / "a52sxq" / "sepolicy" / "a52sxq_boot_avcs.cil").read_text()
+    assert "(allow radio scheduling_policy_service (service_manager (find)))" in cil
+
+
 def test_a52sxq_ims_sms_fallback(tmp_path):
     from port.oplus import _patch_a52sxq_ims_sms_fallback
 

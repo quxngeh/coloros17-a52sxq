@@ -906,6 +906,12 @@
 (allow a52sxq_init hal_graphics_composer_default (dir (getattr open read search)))
 (allow a52sxq_init hal_graphics_composer_default (file (getattr open read)))
 (allow a52sxq_init hal_graphics_composer_default (process (setsched)))
+;; AOSP ImsMedia (com.android.telephony.imsmedia, u:r:radio:s0) calls
+;; android::requestPriority() on SocketMonitorThread and IAudioPlayerNode,
+;; which loops forever calling getService("scheduling_policy") when denied,
+;; deadlocking AudioManager::closeSession() and causing every subsequent
+;; VoLTE call to drop after ~2s with CODE_MEDIA_INIT_FAILED (401).
+(allow radio scheduling_policy_service (service_manager (find)))
 ; ---- Unshipped HIDL HAL lookups: audit-only noise ----
 ; The ColorOS image expects a handful of OPLUS/Pixelworks HALs that this
 ; device's stock vendor never shipped, so every lookup falls into the fallback
