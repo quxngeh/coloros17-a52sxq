@@ -1053,15 +1053,6 @@ def _load_labels(path: str | None):
         return json.load(f)
 
 
-def _physical_write_failure(part: str) -> str:
-    if part in BUNDLE_RECOVERY_READONLY:
-        return (
-            f'ui_print "WARNING: {part} is write-protected in recovery and '
-            f'differs from the bundled image."\n'
-            f'    ui_print "Flash images/{part}.img (verification disabled) '
-            f'with Odin before booting."'
-        )
-    return f'abort "{part}.img write failed"'
 
 
 def _default_output_zip(display_id: str, date_str: str | None = None) -> str:
@@ -1110,7 +1101,9 @@ def render_update_binary(
     depends on that)."""
     bundle = bundle or {}
     logical = [p for p in BUNDLE_LOGICAL if p in bundle]
-    physical = [p for p in BUNDLE_PHYSICAL if p in bundle]
+    physical = [
+        p for p in BUNDLE_PHYSICAL if p in bundle and p not in BUNDLE_RECOVERY_READONLY
+    ]
     bundle_resize = "".join(
         f"""umount /{p} 2>/dev/null
 $LPTOOLS unmap {p} 2>/dev/null
@@ -1135,7 +1128,7 @@ CUR_SUM=$(head -c {bundle[p]} "$DEV" 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [ "$NEW_SUM" != "$CUR_SUM" ]; then
   ui_print "Flashing {p}..."
   if ! unzip -p "$ZIPFILE" images/{p}.img | dd of="$DEV" bs=4M conv=fsync 2>/dev/null; then
-    {_physical_write_failure(p)}
+    abort "{p}.img write failed"
   fi
 fi
 """

@@ -5839,11 +5839,10 @@ def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
     assert 'if [ "$NEW_SUM" != "$CUR_SUM" ]' in binary
     assert 'ui_print "Flashing boot..."' in binary
     assert "already matches" not in binary
-    # vbmeta (write-protected LUN in recovery) warns instead of aborting
-    vb = binary[binary.index("by-name/vbmeta\n") :]
-    vb = vb[: vb.index("\nfi\n") + 4]
-    assert "WARNING: vbmeta is write-protected" in vb
-    assert 'abort "vbmeta.img write failed"' not in vb
+    # vbmeta sits on a write-protected LUN in recovery and users already have
+    # disabled vbmeta flashed to boot TWRP, so skip flashing/warning on it.
+    assert "by-name/vbmeta" not in binary
+    assert "WARNING: vbmeta" not in binary
     assert 'abort "boot.img write failed"' in binary
 
 
