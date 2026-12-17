@@ -2077,6 +2077,10 @@ def _patch_shared_uid_allowlist(out_dir: str) -> bool:
 
 _CARRIER_CONFIG_ENTRIES = (
     (
+        '<int name="carrier_ussd_method_int" value="1"/>',
+        "carrier_ussd_method_int",
+    ),
+    (
         '<boolean name="carrier_volte_available_bool" value="true"/>',
         "carrier_volte_available_bool",
     ),
@@ -10107,6 +10111,64 @@ _A52SXQ_SIM_REFRESH_HELPER = """
 """
 
 
+def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
+    """Let any IMS USSD start failure fall back to a silent CS redial.
+
+    AOSP only initiates the CS redial when ImsReasonInfo.getCode() is 146
+    (CODE_LOCAL_CALL_CS_RETRY_REQUIRED), but Samsung/MTK IMS stacks report
+    generic failure codes for carriers whose USSD only works over CS, so
+    VoLTE USSD never falls back. Drop only the code==146 gate inside
+    ImsPhoneCallTracker$9.onCallStartFailed; the mUssdMethod != 3
+    (USSD_OVER_IMS_ONLY) check right after it is preserved, so carriers
+    provisioned for IMS-only USSD keep using IMS and never redial over CS.
+    Combined with carrier_ussd_method_int=1 (USSD_OVER_IMS_PREFERRED),
+    IMS-capable carriers still use IMS first and everyone gets CS fallback.
+    """
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "android",
+            "internal",
+            "telephony",
+            "imsphone",
+            "ImsPhoneCallTracker$9.smali",
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    mm = re.search(
+        r"\.method .*onCallStartFailed\(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;\)V\n.*?^\.end method",
+        text,
+        re.S | re.M,
+    )
+    if not mm:
+        return False
+    body = mm.group(0)
+    gate = re.compile(
+        r"    invoke-virtual \{p2\}, Landroid/telephony/ims/ImsReasonInfo;->getCode\(\)I\n"
+        r"\n"
+        r"    move-result v0\n"
+        r"\n"
+        r"    const/16 v1, 0x92\n"
+        r"\n"
+        r"    if-ne v0, v1, :cond_\w+\n"
+    )
+    if not gate.search(body):
+        return False
+    # Only strip the gate when the USSD-over-IMS-only guard it feeds is
+    # actually present, so :cond_0 cannot become unreachable.
+    if "-$$Nest$fgetmUssdMethod" not in body:
+        return False
+    new_body = gate.sub("", body, count=1)
+    text = text[: mm.start()] + new_body + text[mm.end() :]
+    with open(target, "w") as f:
+        f.write(text)
+    return True
+
+
 def _patch_a52sxq_sim_reenable(out_dir: str) -> bool:
     """Un-stick physical SIM re-enable when Samsung RILD stays silent.
 
@@ -10421,6 +10483,7 @@ def _patch_oos17_frameworks(
 
         def edit_telephony(out_dir: str) -> bool:
             changed = _patch_a52sxq_ims_sms_fallback(out_dir)
+            changed = _patch_a52sxq_ims_ussd_fallback(out_dir) or changed
             changed = _patch_a52sxq_sim_reenable(out_dir) or changed
             return changed
 
@@ -10434,7 +10497,7 @@ def _patch_oos17_frameworks(
             fsops.rmrf(
                 os.path.join(fw_dir, "oat", "arm64", "telephony-common.*")
             )
-            ctx.log("Patched SMS fallback + SIM re-enable in telephony-common")
+            ctx.log("Patched SMS/USSD fallback + SIM re-enable in telephony-common")
 
     ext = ctx.partition_dirs.get("system_ext")
     if ext:

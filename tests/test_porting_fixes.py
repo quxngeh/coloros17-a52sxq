@@ -1382,9 +1382,10 @@ def test_patch_a52sxq_carrier_config(tmp_path):
 
     _patch_a52sxq_carrier_config(ctx)
     text = config.read_text()
-    # carrier_ussd_method_int=1 broke USSD balance-check codes on some
-    # carriers (session never reaches the CS network); it must stay absent.
-    assert "carrier_ussd_method_int" not in text
+    # carrier_ussd_method_int=1 (USSD_OVER_IMS_PREFERRED): IMS-capable
+    # carriers use IMS first; CS-only carriers fall back via the patched
+    # ImsPhoneCallTracker silent redial (_patch_a52sxq_ims_ussd_fallback).
+    assert '<int name="carrier_ussd_method_int" value="1"/>' in text
     assert (
         '<boolean name="carrier_volte_available_bool" value="true"/>' in text
     )
@@ -6741,6 +6742,91 @@ def test_a52sxq_ims_sms_fallback(tmp_path):
     # idempotent (labels are renamed by baksmali on rebuild, so the guard
     # keys on the surviving instructions)
     assert _patch_a52sxq_ims_sms_fallback(str(tmp_path)) is False
+
+
+def test_a52sxq_ims_ussd_fallback(tmp_path):
+    from port.oplus import _patch_a52sxq_ims_ussd_fallback
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "imsphone"
+    )
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "ImsPhoneCallTracker$9.smali"
+    target.write_text(
+        ".class public Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public onCallStartFailed(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;)V\n"
+        "    .locals 5\n"
+        "\n"
+        "    new-instance v0, Ljava/lang/StringBuilder;\n"
+        "\n"
+        "    const-string v1, \"reasonCode=\"\n"
+        "\n"
+        "    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;\n"
+        "\n"
+        "    const-string v1, \"mUssdSession is not null\"\n"
+        "\n"
+        "    invoke-virtual {v0, v1}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->log(Ljava/lang/String;)V\n"
+        "\n"
+        "    invoke-virtual {p2}, Landroid/telephony/ims/ImsReasonInfo;->getCode()I\n"
+        "\n"
+        "    move-result v0\n"
+        "\n"
+        "    const/16 v1, 0x92\n"
+        "\n"
+        "    if-ne v0, v1, :cond_0\n"
+        "\n"
+        "    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;\n"
+        "\n"
+        "    invoke-static {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmUssdMethod(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)I\n"
+        "\n"
+        "    move-result v0\n"
+        "\n"
+        "    const/4 v1, 0x3\n"
+        "\n"
+        "    if-eq v0, v1, :cond_0\n"
+        "\n"
+        "    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;\n"
+        "\n"
+        "    invoke-static {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmPhone(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)Lcom/android/internal/telephony/GsmCdmaPhone;\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    invoke-virtual {v0}, Lcom/android/internal/telephony/GsmCdmaPhone;->initiateSilentRedial()V\n"
+        "\n"
+        "    :cond_0\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is True
+    text = target.read_text()
+    # the code==146 (0x92) gate is gone entirely
+    assert "const/16 v1, 0x92" not in text
+    assert "if-ne v0, v1, :cond_0" not in text
+    assert "ImsReasonInfo;->getCode()I" not in text.split(
+        "onCallStartFailed", 1
+    )[1].split(".end method", 1)[0]
+    # the mUssdMethod != 3 (USSD_OVER_IMS_ONLY) guard survives untouched
+    assert "-$$Nest$fgetmUssdMethod" in text
+    assert "const/4 v1, 0x3" in text
+    assert "if-eq v0, v1, :cond_0" in text
+    assert "initiateSilentRedial" in text
+    # the reasonCode log at the top of the method is preserved
+    assert 'const-string v1, "reasonCode="' in text
+    assert 'const-string v1, "mUssdSession is not null"' in text
+    # the mUssdSession log line still sits right before the ussdMethod read
+    body = text.split("onCallStartFailed", 1)[1]
+    assert body.index("mUssdSession is not null") < body.index(
+        "-$$Nest$fgetmUssdMethod"
+    )
+
+    # idempotent: the gate is gone, so a second call changes nothing
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
+
+    # missing file -> False
+    target.unlink()
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
 
 
 def test_a52sxq_sim_reenable(tmp_path):
