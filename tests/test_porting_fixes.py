@@ -1367,6 +1367,7 @@ def test_patch_a52sxq_carrier_config(tmp_path):
     config.write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n<carrier_config>\n'
         '    <boolean name="world_phone_bool" value="true"/>\n'
+        '\t<string name="gps.supl_host">supl.bd-caict.com</string>\n'
         "</carrier_config>\n"
     )
     messages = []
@@ -1396,11 +1397,41 @@ def test_patch_a52sxq_carrier_config(tmp_path):
     )
     assert any("VoLTE/WFC carrier config defaults" in m for m in messages)
 
+    # CN donor SUPL host stripped so AOSP supl.google.com + per-carrier
+    # overrides apply; unrelated entries preserved.
+    assert "supl.bd-caict.com" not in text
+    assert "gps.supl_host" not in text
+
     # idempotent
     before = config.read_text()
     _patch_a52sxq_carrier_config(ctx)
     assert config.read_text() == before
     assert config.read_text().count("carrier_volte_available_bool") == 1
+
+    # already fully patched except a leftover SUPL line (reuse-cache trees):
+    # the file must still be rewritten for the strip alone.
+    config.write_text(before.replace(
+        "</carrier_config>",
+        '\t<string name="gps.supl_host">supl.bd-caict.com</string>\n</carrier_config>',
+        1,
+    ))
+    _patch_a52sxq_carrier_config(ctx)
+    restripped = config.read_text()
+    assert "supl.bd-caict.com" not in restripped
+    assert restripped == before
+    # second run is a true no-op
+    _patch_a52sxq_carrier_config(ctx)
+    assert config.read_text() == before
+
+    # a non-CAICT SUPL host (someone else's override) is never touched
+    config.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<carrier_config>\n'
+        '    <boolean name="world_phone_bool" value="true"/>\n'
+        '\t<string name="gps.supl_host">supl.example.com</string>\n'
+        "</carrier_config>\n"
+    )
+    _patch_a52sxq_carrier_config(ctx)
+    assert "supl.example.com" in config.read_text()
 
 
 def test_patch_a52sxq_carrier_config_noop_without_partition(tmp_path):

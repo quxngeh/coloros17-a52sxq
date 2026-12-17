@@ -2204,16 +2204,29 @@ def _patch_a52sxq_carrier_config(ctx: PatchContext) -> None:
     if "</carrier_config>" not in text:
         return
 
+    # The CN donor pins SUPL to a Baidu/CAICT server; strip it so AOSP's
+    # global default (supl.google.com) and per-carrier overrides apply.
+    stripped, n_subs = re.subn(
+        r'[ \t]*<string name="gps\.supl_host">supl\.bd-caict\.com</string>[ \t]*\r?\n?',
+        "",
+        text,
+    )
+    changed = n_subs > 0
+    if changed:
+        text = stripped
+
     additions = []
     for entry, name in _CARRIER_CONFIG_ENTRIES:
         if f'name="{name}"' not in text:
             additions.append(f"    {entry}")
-    if not additions:
+    if additions:
+        insertion = "\n" + "\n".join(additions) + "\n"
+        text = text.replace(
+            "</carrier_config>", insertion + "</carrier_config>", 1
+        )
+        changed = True
+    if not changed:
         return
-    insertion = "\n" + "\n".join(additions) + "\n"
-    text = text.replace(
-        "</carrier_config>", insertion + "</carrier_config>", 1
-    )
     with open(config_path, "w") as f:
         f.write(text)
     ctx.log("Enabled VoLTE/WFC carrier config defaults in oplus_carrier_config.xml")
