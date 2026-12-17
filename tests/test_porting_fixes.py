@@ -4981,6 +4981,59 @@ def test_patch_a52sxq_libui_fod_usage(tmp_path):
     assert libui.read_bytes() == b"\xde\xad\xbe\xef" * 4
 
 
+def test_patch_a52sxq_imsmedia_aaudio_timeout(tmp_path):
+    from port.oplus import _patch_a52sxq_imsmedia_aaudio_timeout
+
+    ext = tmp_path / "system_ext"
+    (ext / "lib64").mkdir(parents=True)
+    (ext / "lib").mkdir(parents=True)
+
+    p64_a_old = bytes.fromhex("600640f903209c52e233009161008052a3bea072")
+    p64_a_new = bytes.fromhex("600640f903409952e2330091610080524373a772")
+    p64_b_old = bytes.fromhex("600640f903609452e203009161008052233ca272")
+    p64_b_new = bytes.fromhex("600640f903409952e2030091610080524373a772")
+    p32_a_old = bytes.fromhex("4ef200116068c0f2f55103aacde90016032128f0d2ea")
+    p32_a_new = bytes.fromhex("4cf600216068c3f69a3103aacde90016032128f0d2ea")
+    p32_b_old = bytes.fromhex("4af200316068c1f2e11103aacde90016032128f0d4e8")
+    p32_b_new = bytes.fromhex("4cf600216068c3f69a3103aacde90016032128f0d4e8")
+
+    lib64 = ext / "lib64" / "libimsmedia.so"
+    lib32 = ext / "lib" / "libimsmedia.so"
+    lib64.write_bytes(b"AA" + p64_a_old + b"BB" + p64_b_old + b"CC")
+    lib32.write_bytes(b"AA" + p32_a_old + b"BB" + p32_b_old + b"CC")
+
+    class _Ctx:
+        def __init__(self):
+            self.logs = []
+            self.partition_dirs = {"system_ext": str(ext)}
+
+        def log(self, msg):
+            self.logs.append(msg)
+
+    ctx = _Ctx()
+    assert _patch_a52sxq_imsmedia_aaudio_timeout(ctx) is True
+    assert lib64.read_bytes() == b"AA" + p64_a_new + b"BB" + p64_b_new + b"CC"
+    assert lib32.read_bytes() == b"AA" + p32_a_new + b"BB" + p32_b_new + b"CC"
+    # idempotent on re-run
+    assert _patch_a52sxq_imsmedia_aaudio_timeout(ctx) is False
+    # missing system_ext -> False
+    assert (
+        _patch_a52sxq_imsmedia_aaudio_timeout(
+            type(
+                "C",
+                (),
+                {"partition_dirs": {}, "log": lambda self, m: None},
+            )()
+        )
+        is False
+    )
+    # unknown binary leaves file untouched and logs a warning
+    lib64.write_bytes(b"\xde\xad\xbe\xef" * 8)
+    assert _patch_a52sxq_imsmedia_aaudio_timeout(ctx) is False
+    assert lib64.read_bytes() == b"\xde\xad\xbe\xef" * 8
+    assert any("unexpected" in m for m in ctx.logs)
+
+
 def test_a52sxq_enforcing_cil_efs_tsp_and_gen_allows():
     gen_allows = _load_gen_allows()
     parse_capture, render = gen_allows.parse_capture, gen_allows.render

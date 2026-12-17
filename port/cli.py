@@ -564,6 +564,7 @@ def apply_a52sxq_patches(
     oplus._patch_oos17_frameworks(ctx, version_label=A52SXQ_VERSION_LABEL)
     oplus._patch_surfaceflinger_hwc(ctx)
     oplus._patch_a52sxq_libui_fod_usage(ctx)
+    oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
     oplus._patch_a52sxq_noisy_services_and_logs(ctx)
     oplus._patch_a52sxq_osense_memory_thresholds(ctx)
     oplus._patch_inputflinger_powerkey(ctx)
