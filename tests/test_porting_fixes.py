@@ -5034,6 +5034,18 @@ def test_patch_a52sxq_imsmedia_aaudio_timeout(tmp_path):
     assert any("unexpected" in m for m in ctx.logs)
 
 
+def test_imsmedia_timeout_patch_runs_after_ims_install():
+    repo = Path(__file__).resolve().parents[1]
+    cli_src = (repo / "port" / "cli.py").read_text()
+    assert cli_src.index("oplus._install_a52sxq_ims_and_nfc(ctx)") < cli_src.index(
+        "oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)"
+    )
+    oplus_src = (repo / "port" / "oplus.py").read_text()
+    assert oplus_src.index("_install_a52sxq_ims_and_nfc(ctx)") < oplus_src.index(
+        "_patch_a52sxq_imsmedia_aaudio_timeout(ctx)"
+    )
+
+
 def test_a52sxq_enforcing_cil_efs_tsp_and_gen_allows():
     gen_allows = _load_gen_allows()
     parse_capture, render = gen_allows.parse_capture, gen_allows.render

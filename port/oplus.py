@@ -9360,10 +9360,12 @@ def _patch_a52sxq_imsmedia_aaudio_timeout(ctx: PatchContext) -> bool:
         return False
 
     changed = False
+    found = False
     for rel_path, patterns in _IMSMEDIA_AAUDIO_TIMEOUT_PATCHES:
         path = os.path.join(system_ext, rel_path)
         if not os.path.isfile(path):
             continue
+        found = True
         with open(path, "rb") as f:
             data = f.read()
         original = data
@@ -9389,6 +9391,10 @@ def _patch_a52sxq_imsmedia_aaudio_timeout(ctx: PatchContext) -> bool:
                 f"Patched {rel_path} AAudio player start timeouts to 1000 ms"
             )
             changed = True
+    if not found:
+        ctx.log(
+            "WARNING: libimsmedia.so not found; skipped AAudio timeout patch"
+        )
     return changed
 
 
@@ -10875,7 +10881,6 @@ def after_rom_patches(ctx: PatchContext) -> None:
 
     _patch_surfaceflinger_hwc(ctx)
     _patch_a52sxq_libui_fod_usage(ctx)
-    _patch_a52sxq_imsmedia_aaudio_timeout(ctx)
     _patch_a52sxq_noisy_services_and_logs(ctx)
     _patch_inputflinger_powerkey(ctx)
     _patch_bluetooth_ldac(ctx)
@@ -10889,6 +10894,7 @@ def after_rom_patches(ctx: PatchContext) -> None:
     _clean_stock_system_props(ctx)
     _patch_nfc_crash(ctx)
     _install_a52sxq_ims_and_nfc(ctx)
+    _patch_a52sxq_imsmedia_aaudio_timeout(ctx)
     _install_a52sxq_face_unlock(ctx)
     _install_a52sxq_vintf_manifest(ctx)
     _patch_a52sxq_global_gms(ctx)
