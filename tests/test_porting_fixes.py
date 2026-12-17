@@ -6829,6 +6829,113 @@ def test_a52sxq_ims_ussd_fallback(tmp_path):
     assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
 
 
+def test_a52sxq_ims_ussd_release_no_error(tmp_path):
+    from port.oplus import _patch_a52sxq_ims_ussd_fallback
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "imsphone"
+    )
+    smali_dir.mkdir(parents=True)
+    ims_phone = smali_dir / "ImsPhone.smali"
+    ims_phone.write_text(
+        ".class public Lcom/android/internal/telephony/imsphone/ImsPhone;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public onIncomingUSSD(ILjava/lang/String;)V\n"
+        "    .locals 4\n"
+        "\n"
+        "    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhone;->mPendingMMIs:Ljava/util/ArrayList;\n"
+        "\n"
+        "    invoke-virtual {v0}, Ljava/util/ArrayList;->size()I\n"
+        "\n"
+        "    move-result v0\n"
+        "\n"
+        "    if-eqz v0, :cond_6\n"
+        "\n"
+        "    invoke-virtual {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->onUssdFinishedError()V\n"
+        "\n"
+        "    :cond_6\n"
+        "    const/4 v1, 0x1\n"
+        "\n"
+        "    invoke-static {p2, v1, p0, p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->newNetworkInitiatedUssd(Ljava/lang/String;ZLcom/android/internal/telephony/imsphone/ImsPhone;Lcom/android/internal/hidden_from_bootclasspath/com/android/internal/telephony/flags/FeatureFlags;)Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;\n"
+        "\n"
+        "    move-result-object p0\n"
+        "\n"
+        "    invoke-virtual {p0}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->onUssdFinishedError()V\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    # ImsPhoneCallTracker$9.smali missing entirely: ImsPhone.smali must
+    # still be patched and the return value must reflect it.
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is True
+    text = ims_phone.read_text()
+    # orphan dummy MMI is cancelled silently instead of erroring
+    assert (
+        "move-result-object p0\n\n    invoke-virtual {p0}, "
+        "Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->cancel()V"
+        in text
+    )
+    # the in-flight error path still calls onUssdFinishedError
+    assert (
+        "invoke-virtual {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->onUssdFinishedError()V"
+        in text
+    )
+
+    # idempotent
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
+
+
+def test_a52sxq_ims_ussd_fallback_partial_reuse_cache(tmp_path):
+    """A reuse-cache tree where ImsPhoneCallTracker$9 is already patched must
+    still get the ImsPhone.smali fix exactly once."""
+    from port.oplus import _patch_a52sxq_ims_ussd_fallback
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "imsphone"
+    )
+    smali_dir.mkdir(parents=True)
+    # $9 already patched: no 0x92 gate, but the mUssdMethod guard present.
+    (smali_dir / "ImsPhoneCallTracker$9.smali").write_text(
+        ".class public Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public onCallStartFailed(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;)V\n"
+        "    .locals 5\n"
+        "\n"
+        "    invoke-static {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmUssdMethod(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)I\n"
+        "\n"
+        "    move-result v0\n"
+        "\n"
+        "    const/4 v1, 0x3\n"
+        "\n"
+        "    if-eq v0, v1, :cond_0\n"
+        "\n"
+        "    :cond_0\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    ims_phone = smali_dir / "ImsPhone.smali"
+    ims_phone.write_text(
+        ".class public Lcom/android/internal/telephony/imsphone/ImsPhone;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public onIncomingUSSD(ILjava/lang/String;)V\n"
+        "    .locals 4\n"
+        "\n"
+        "    invoke-static {p2, v1, p0, p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->newNetworkInitiatedUssd(Ljava/lang/String;ZLcom/android/internal/telephony/imsphone/ImsPhone;Lcom/android/internal/hidden_from_bootclasspath/com/android/internal/telephony/flags/FeatureFlags;)Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;\n"
+        "\n"
+        "    move-result-object p0\n"
+        "\n"
+        "    invoke-virtual {p0}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->onUssdFinishedError()V\n"
+        "\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is True
+    assert "->cancel()V" in ims_phone.read_text()
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
+
+
 def test_a52sxq_sim_reenable(tmp_path):
     from port.oplus import _patch_a52sxq_sim_reenable
 

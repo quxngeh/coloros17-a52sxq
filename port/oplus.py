@@ -10112,7 +10112,8 @@ _A52SXQ_SIM_REFRESH_HELPER = """
 
 
 def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
-    """Let any IMS USSD start failure fall back to a silent CS redial.
+    """Let any IMS USSD start failure fall back to a silent CS redial, and
+    swallow the spurious MMI error popup on normal IMS USSD session close.
 
     AOSP only initiates the CS redial when ImsReasonInfo.getCode() is 146
     (CODE_LOCAL_CALL_CS_RETRY_REQUIRED), but Samsung/MTK IMS stacks report
@@ -10123,7 +10124,17 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
     provisioned for IMS-only USSD keep using IMS and never redial over CS.
     Combined with carrier_ussd_method_int=1 (USSD_OVER_IMS_PREFERRED),
     IMS-capable carriers still use IMS first and everyone gets CS fallback.
+
+    Second, when the network releases an interactive USSD session normally
+    (ussdMode == -1 after a mode=1 menu, with no MMI in flight), AOSP
+    onIncomingUSSD builds a dummy ImsPhoneMmiCode and calls
+    onUssdFinishedError(), flashing the bogus "Connection problem or invalid
+    MMI code." popup. Rewriting that one call to cancel() drops the phantom
+    session silently; the in-flight error path (a real MMI that failed) is
+    untouched.
     """
+    changed = False
+
     target = _find_smali(
         out_dir,
         os.path.join(
@@ -10135,38 +10146,73 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
             "ImsPhoneCallTracker$9.smali",
         ),
     )
-    if not target:
-        return False
-    with open(target, "r") as f:
-        text = f.read()
-    mm = re.search(
-        r"\.method .*onCallStartFailed\(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;\)V\n.*?^\.end method",
-        text,
-        re.S | re.M,
+    if target:
+        with open(target, "r") as f:
+            text = f.read()
+        mm = re.search(
+            r"\.method .*onCallStartFailed\(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;\)V\n.*?^\.end method",
+            text,
+            re.S | re.M,
+        )
+        if mm:
+            body = mm.group(0)
+            gate = re.compile(
+                r"    invoke-virtual \{p2\}, Landroid/telephony/ims/ImsReasonInfo;->getCode\(\)I\n"
+                r"\n"
+                r"    move-result v0\n"
+                r"\n"
+                r"    const/16 v1, 0x92\n"
+                r"\n"
+                r"    if-ne v0, v1, :cond_\w+\n"
+            )
+            # Only strip the gate when the USSD-over-IMS-only guard it feeds
+            # is actually present, so :cond_0 cannot become unreachable.
+            if gate.search(body) and "-$$Nest$fgetmUssdMethod" in body:
+                new_body = gate.sub("", body, count=1)
+                text = text[: mm.start()] + new_body + text[mm.end() :]
+                with open(target, "w") as f:
+                    f.write(text)
+                changed = True
+
+    ims_phone = _find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "android",
+            "internal",
+            "telephony",
+            "imsphone",
+            "ImsPhone.smali",
+        ),
     )
-    if not mm:
-        return False
-    body = mm.group(0)
-    gate = re.compile(
-        r"    invoke-virtual \{p2\}, Landroid/telephony/ims/ImsReasonInfo;->getCode\(\)I\n"
-        r"\n"
-        r"    move-result v0\n"
-        r"\n"
-        r"    const/16 v1, 0x92\n"
-        r"\n"
-        r"    if-ne v0, v1, :cond_\w+\n"
-    )
-    if not gate.search(body):
-        return False
-    # Only strip the gate when the USSD-over-IMS-only guard it feeds is
-    # actually present, so :cond_0 cannot become unreachable.
-    if "-$$Nest$fgetmUssdMethod" not in body:
-        return False
-    new_body = gate.sub("", body, count=1)
-    text = text[: mm.start()] + new_body + text[mm.end() :]
-    with open(target, "w") as f:
-        f.write(text)
-    return True
+    if ims_phone:
+        with open(ims_phone, "r") as f:
+            text = f.read()
+        mm = re.search(
+            r"\.method .*onIncomingUSSD\(ILjava/lang/String;\)V\n.*?^\.end method",
+            text,
+            re.S | re.M,
+        )
+        if mm:
+            body = mm.group(0)
+            # Only the orphan dummy MMI (created by newNetworkInitiatedUssd
+            # right before the call) is silenced; the in-flight error path
+            # operates on a pre-existing mPendingMMIs entry instead.
+            orphan = re.compile(
+                r"(Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->newNetworkInitiatedUssd\(Ljava/lang/String;ZLcom/android/internal/telephony/imsphone/ImsPhone;Lcom/android/internal/hidden_from_bootclasspath/com/android/internal/telephony/flags/FeatureFlags;\)Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;\n"
+                r"\n"
+                r"    move-result-object (?P<reg>[vp]\d+)\n"
+                r"\n"
+                r"    invoke-virtual \{(?P=reg)\}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->)onUssdFinishedError\(\)V"
+            )
+            if orphan.search(body):
+                new_body = orphan.sub(r"\g<1>cancel()V", body, count=1)
+                text = text[: mm.start()] + new_body + text[mm.end() :]
+                with open(ims_phone, "w") as f:
+                    f.write(text)
+                changed = True
+
+    return changed
 
 
 def _patch_a52sxq_sim_reenable(out_dir: str) -> bool:
