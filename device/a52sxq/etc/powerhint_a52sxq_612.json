@@ -315,12 +315,6 @@
             "Value": "0"
         },
         {
-            "PowerHint": "INTERACTION",
-            "Node": "GPUMinFreq",
-            "Duration": 0,
-            "Value": "450000000"
-        },
-        {
             "PowerHint": "LAUNCH",
             "Node": "UclampTAMin",
             "Duration": 3000,
@@ -378,7 +372,7 @@
             "PowerHint": "EXPENSIVE_RENDERING",
             "Node": "GPUMinFreq",
             "Duration": 0,
-            "Value": "550000000"
+            "Value": "450000000"
         },
         {
             "PowerHint": "EXPENSIVE_RENDERING",
@@ -451,24 +445,6 @@
             "Node": "CPUBigPlusClusterMinFreq",
             "Duration": 1000,
             "Value": "1516800"
-        },
-        {
-            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
-            "Node": "UclampTAMin",
-            "Duration": 250,
-            "Value": "30"
-        },
-        {
-            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
-            "Node": "CPUBigClusterMinFreq",
-            "Duration": 250,
-            "Value": "1516800"
-        },
-        {
-            "PowerHint": "DISPLAY_UPDATE_IMMINENT",
-            "Node": "GPUMinFreq",
-            "Duration": 250,
-            "Value": "550000000"
         },
         {
             "PowerHint": "INTERACTION",

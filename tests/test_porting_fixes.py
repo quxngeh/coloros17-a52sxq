@@ -5245,6 +5245,13 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
     # TouchscreenEnable wrote "0" to the touch driver whenever INTERACTIVE
     # was off (AOD, HAL restart), leaving touch dead after waking.
     assert "TouchscreenEnable" not in nodes
+
+    # same battery-drain fixes as the 6.12 variant
+    hints54 = {(a["PowerHint"], a["Node"]): a["Value"] for a in cfg["Actions"]}
+    assert not any(h == "DISPLAY_UPDATE_IMMINENT" for h, _ in hints54)
+    assert ("INTERACTION", "GPUMinFreq") not in hints54
+    assert hints54[("EXPENSIVE_RENDERING", "GPUMinFreq")] == "450000000"
+    assert hints54[("EXPENSIVE_RENDERING", "GPUMaxFreq")] == "550000000"
     assert all(action["Node"] != "TouchscreenEnable" for action in cfg["Actions"])
     hints = {action["PowerHint"] for action in cfg["Actions"]}
     assert {"LAUNCH", "INTERACTION", "CAMERA_LAUNCH", "LOW_POWER"} <= hints
@@ -6852,6 +6859,13 @@ def test_a52sxq_powerhint_612():
         in EXTRA_FILE_CONTEXTS
     )
 
+    # CPU/GPU frequency & battery-drain fixes (6.12 hotfix)
+    hints = {(a["PowerHint"], a["Node"]): a["Value"] for a in d["Actions"]}
+    assert not any(h == "DISPLAY_UPDATE_IMMINENT" for h, _ in hints)
+    assert ("INTERACTION", "GPUMinFreq") not in hints
+    assert hints[("EXPENSIVE_RENDERING", "GPUMinFreq")] == "450000000"
+    assert hints[("EXPENSIVE_RENDERING", "GPUMaxFreq")] == "550000000"
+
 
 def test_a52sxq_init_rc_612_perf():
     repo = Path(__file__).resolve().parents[1]
@@ -6895,6 +6909,17 @@ def test_a52sxq_init_rc_612_perf():
         "write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1",
     ):
         assert line in boot
+
+    postboot = rc[rc.index("on property:vendor.post_boot.parsed=1 && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"):]
+    for block in (boot, postboot):
+        for line in (
+            "write /proc/sys/walt/sched_boost 0",
+            "write /proc/sys/walt/sched_conservative_pl 1",
+            "write /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 300000",
+            "write /sys/devices/system/cpu/cpufreq/policy0/walt/rtg_boost_freq 691200",
+            "write /sys/devices/system/cpu/cpufreq/policy4/walt/rtg_boost_freq 0",
+        ):
+            assert line in block
 
 
 def test_a52sxq_wallet_quicklaunch_removed(tmp_path):
