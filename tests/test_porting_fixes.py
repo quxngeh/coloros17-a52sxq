@@ -6936,6 +6936,183 @@ def test_a52sxq_ims_ussd_fallback_partial_reuse_cache(tmp_path):
     assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
 
 
+
+_USSD_STARTFAILED_PATCHED = """.method public blacklist onCallStartFailed(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;)V
+    .locals 3
+
+    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;
+
+    invoke-static {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmUssdMethod(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)I
+
+    move-result v0
+
+    const/4 v1, 0x3
+
+    if-eq v0, v1, :cond_0
+
+    :cond_0
+    return-void
+.end method
+"""
+
+_USSD_MODE_METHOD = """.method public blacklist onCallUssdMessageReceived(Lcom/android/ims/ImsCall;ILjava/lang/String;)V
+    .locals 2
+
+    iget-object p1, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;
+
+    new-instance v0, Ljava/lang/StringBuilder;
+
+    const-string v1, "mImsUssdListener onCallUssdMessageReceived mode="
+
+    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+
+    invoke-virtual {v0, p2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+
+    move-result-object v0
+
+    invoke-virtual {p1, v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->log(Ljava/lang/String;)V
+
+    const/4 p1, 0x1
+
+    if-eqz p2, :cond_1
+
+    if-eq p2, p1, :cond_0
+
+    const/4 p2, -0x1
+
+    goto :goto_0
+
+    :cond_0
+    move p2, p1
+
+    goto :goto_0
+
+    :cond_1
+    const/4 p2, 0x0
+
+    :goto_0
+    if-ne p2, p1, :cond_2
+
+    invoke-static {p3}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+
+    move-result p1
+
+    if-eqz p1, :cond_3
+
+    :cond_2
+    iget-object p1, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;
+
+    invoke-static {p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmUssdSession(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)Lcom/android/ims/ImsCall;
+
+    move-result-object p1
+
+    invoke-virtual {p1}, Lcom/android/ims/ImsCall;->close()V
+
+    iget-object p1, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;
+
+    const/4 v0, 0x0
+
+    invoke-static {p1, v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fputmUssdSession(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;Lcom/android/ims/ImsCall;)V
+
+    :cond_3
+    iget-object p0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;
+
+    iget-object p0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->mPhone:Lcom/android/internal/telephony/imsphone/ImsPhone;
+
+    invoke-virtual {p0, p2, p3}, Lcom/android/internal/telephony/imsphone/ImsPhone;->onIncomingUSSD(ILjava/lang/String;)V
+
+    return-void
+.end method
+"""
+
+_USSD_CLASS_HEADER = """.class public Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;
+.super Lcom/android/ims/ImsCall$Listener;
+
+"""
+
+def test_a52sxq_ims_ussd_mode_minus_one_fallback(tmp_path):
+    """Globe PH-style carriers answer the IMS USSD INVITE with 200 OK and then
+    send an empty BYE: onCallUssdMessageReceived(mode=-1) fires while the
+    initial MO MMI is still pending, so the patched tail must redial over CS."""
+    from port.oplus import _patch_a52sxq_ims_ussd_fallback
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "imsphone"
+    )
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "ImsPhoneCallTracker$9.smali"
+    target.write_text(
+        _USSD_CLASS_HEADER + _USSD_STARTFAILED_PATCHED + "\n" + _USSD_MODE_METHOD
+    )
+
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is True
+    text = target.read_text()
+    body = text.split("onCallUssdMessageReceived", 1)[1]
+    # .locals bumped so the v0-v2 scratch registers are valid locals
+    assert "    .locals 3" in body
+    assert "    .locals 2" not in body
+    for needle in (
+        ":cond_a52_ussd_orig",
+        ":cond_a52_ussd_loop",
+        "-$$Nest$fgetmUssdMethod",
+        "isPendingUSSD()Z",
+        "getMessage()Ljava/lang/CharSequence;",
+        "getUssdCallbackReceiver()Landroid/os/ResultReceiver;",
+        "Ljava/util/List;->clear()V",
+        "initiateSilentRedial()V",
+        "falling back to CS via silent redial",
+    ):
+        assert needle in body, needle
+    # injection sits BEFORE the onIncomingUSSD forward; forward survives
+    assert body.index(":cond_a52_ussd_orig") < body.index(
+        "onIncomingUSSD(ILjava/lang/String;)V"
+    )
+    assert "const/4 p2, -0x1" in body
+    assert "invoke-virtual {p0, p2, p3}" in body
+
+    # idempotent
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
+
+
+def test_a52sxq_ims_ussd_mode_minus_one_partial_reuse_cache(tmp_path):
+    """reuse-cache: onCallStartFailed already patched (no 0x92 gate) and
+    onCallUssdMessageReceived not yet -> only the latter gets patched."""
+    from port.oplus import _patch_a52sxq_ims_ussd_fallback
+
+    smali_dir = (
+        tmp_path / "com" / "android" / "internal" / "telephony" / "imsphone"
+    )
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "ImsPhoneCallTracker$9.smali"
+    target.write_text(
+        _USSD_CLASS_HEADER + _USSD_STARTFAILED_PATCHED + "\n" + _USSD_MODE_METHOD
+    )
+
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is True
+    text = target.read_text()
+    startfailed = text.split("onCallStartFailed", 1)[1].split(".end method", 1)[0]
+    # startfailed untouched: no injection artifacts inside it
+    assert ":cond_a52_ussd" not in startfailed
+    assert "const/16 v1, 0x92" not in startfailed
+    ussd = text.split("onCallUssdMessageReceived", 1)[1]
+    assert ":cond_a52_ussd_orig" in ussd
+    assert _patch_a52sxq_ims_ussd_fallback(str(tmp_path)) is False
+
+
+def test_plat_file_contexts_preserves_logcat_exec(tmp_path):
+    """Rewriting logcat_exec -> logd_exec in plat_file_contexts broke non-root
+    adb logcat: shell/appdomain/dumpstate holds are granted on logcat_exec,
+    not logd_exec, so /system/bin/logcat must keep its stock label."""
+    repo = Path(__file__).resolve().parents[1]
+    cli_src = (repo / "port" / "cli.py").read_text()
+    pipeline_src = (repo / "port" / "core" / "pipeline.py").read_text()
+    for name, text in (("cli.py", cli_src), ("pipeline.py", pipeline_src)):
+        assert "logcat_exec:s0" not in text, name
+        assert "logd_exec:s0" not in text or "logcat" not in text, name
+
+
 def test_a52sxq_sim_reenable(tmp_path):
     from port.oplus import _patch_a52sxq_sim_reenable
 

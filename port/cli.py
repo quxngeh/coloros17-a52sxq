@@ -543,11 +543,6 @@ def apply_a52sxq_patches(
     ):
         for name in ("plat_property_contexts", "plat_file_contexts"):
             fsops.drop_lines(os.path.join(selinux_dir, name), "vendor.camera")
-        fsops.sub_lines(
-            os.path.join(selinux_dir, "plat_file_contexts"),
-            r"u:object_r:logcat_exec:s0",
-            r"u:object_r:logd_exec:s0",
-        )
     for part_dir, name in (
         (ctx.partition_dirs.get("system_ext"), "system_ext_property_contexts"),
         (ctx.partition_dirs.get("product"), "product_property_contexts"),

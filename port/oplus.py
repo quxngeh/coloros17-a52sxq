@@ -10125,6 +10125,11 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
     Combined with carrier_ussd_method_int=1 (USSD_OVER_IMS_PREFERRED),
     IMS-capable carriers still use IMS first and everyone gets CS fallback.
 
+    Third, carriers that answer the USSD INVITE with 200 OK and then hang
+    up with an empty BYE before any response (Globe PH) trigger
+    onCallUssdMessageReceived(mode=-1) with the initial MMI still pending;
+    the injected tail redials that over CS instead of erroring the MMI.
+
     Second, when the network releases an interactive USSD session normally
     (ussdMode == -1 after a mode=1 menu, with no MMI in flight), AOSP
     onIncomingUSSD builds a dummy ImsPhoneMmiCode and calls
@@ -10149,8 +10154,9 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
     if target:
         with open(target, "r") as f:
             text = f.read()
+        file_changed = False
         mm = re.search(
-            r"\.method .*onCallStartFailed\(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;\)V\n.*?^\.end method",
+            r"\.method [^\n]*onCallStartFailed\(Lcom/android/ims/ImsCall;Landroid/telephony/ims/ImsReasonInfo;\)V\n.*?^\.end method",
             text,
             re.S | re.M,
         )
@@ -10170,9 +10176,122 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
             if gate.search(body) and "-$$Nest$fgetmUssdMethod" in body:
                 new_body = gate.sub("", body, count=1)
                 text = text[: mm.start()] + new_body + text[mm.end() :]
-                with open(target, "w") as f:
-                    f.write(text)
-                changed = True
+                file_changed = True
+
+        # Some carriers (Globe PH 51502 on *143#) answer the IMS USSD INVITE
+        # with 200 OK and then hang up with an empty BYE before any response:
+        # onCallUssdMessageReceived(mode=-1, "") fires with the initial MO MMI
+        # still pending, and the stock code just forwards it to
+        # ImsPhone.onIncomingUSSD, which errors the MMI out instead of falling
+        # back to CS. Intercept the normalized mode==-1 tail: when a pending
+        # unanswered dialer USSD exists, drop the phantom MMIs and redial over
+        # CS silently (mUssdMethod != 3 keeps honoring USSD_OVER_IMS_ONLY).
+        mm = re.search(
+            r"\.method [^\n]*onCallUssdMessageReceived\(Lcom/android/ims/ImsCall;ILjava/lang/String;\)V\n.*?^\.end method",
+            text,
+            re.S | re.M,
+        )
+        if mm:
+            body = mm.group(0)
+            if ":cond_a52_ussd_orig" not in body:
+                tail = (
+                    "    iget-object p0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;\n"
+                    "\n"
+                    "    iget-object p0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->mPhone:Lcom/android/internal/telephony/imsphone/ImsPhone;\n"
+                    "\n"
+                    "    invoke-virtual {p0, p2, p3}, Lcom/android/internal/telephony/imsphone/ImsPhone;->onIncomingUSSD(ILjava/lang/String;)V\n"
+                )
+                if body.count(tail) == 1 and "-$$Nest$fgetmUssdMethod" in text:
+                    # The injection scratches v0-v2 and clobbers p1; p0 must
+                    # stay a valid local frame, so .locals needs 3 registers.
+                    locals_m = re.search(r"^    \.locals (\d+)$", body, re.M)
+                    new_body = body
+                    if locals_m and int(locals_m.group(1)) < 3:
+                        new_body = new_body.replace(
+                            locals_m.group(0), "    .locals 3", 1
+                        )
+                    injection = (
+                        "    const/4 v0, -0x1\n"
+                        "\n"
+                        "    if-ne p2, v0, :cond_a52_ussd_orig\n"
+                        "\n"
+                        "    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;\n"
+                        "\n"
+                        "    invoke-static {v0}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->-$$Nest$fgetmUssdMethod(Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;)I\n"
+                        "\n"
+                        "    move-result v1\n"
+                        "\n"
+                        "    const/4 v2, 0x3\n"
+                        "\n"
+                        "    if-eq v1, v2, :cond_a52_ussd_orig\n"
+                        "\n"
+                        "    iget-object v0, v0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->mPhone:Lcom/android/internal/telephony/imsphone/ImsPhone;\n"
+                        "\n"
+                        "    invoke-virtual {v0}, Lcom/android/internal/telephony/imsphone/ImsPhone;->getPendingMmiCodes()Ljava/util/List;\n"
+                        "\n"
+                        "    move-result-object v1\n"
+                        "\n"
+                        "    invoke-interface {v1}, Ljava/util/List;->iterator()Ljava/util/Iterator;\n"
+                        "\n"
+                        "    move-result-object v2\n"
+                        "\n"
+                        "    :cond_a52_ussd_loop\n"
+                        "    invoke-interface {v2}, Ljava/util/Iterator;->hasNext()Z\n"
+                        "\n"
+                        "    move-result p1\n"
+                        "\n"
+                        "    if-eqz p1, :cond_a52_ussd_orig\n"
+                        "\n"
+                        "    invoke-interface {v2}, Ljava/util/Iterator;->next()Ljava/lang/Object;\n"
+                        "\n"
+                        "    move-result-object p1\n"
+                        "\n"
+                        "    check-cast p1, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;\n"
+                        "\n"
+                        "    invoke-virtual {p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->isPendingUSSD()Z\n"
+                        "\n"
+                        "    move-result v0\n"
+                        "\n"
+                        "    if-eqz v0, :cond_a52_ussd_loop\n"
+                        "\n"
+                        "    invoke-virtual {p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->getMessage()Ljava/lang/CharSequence;\n"
+                        "\n"
+                        "    move-result-object v0\n"
+                        "\n"
+                        "    if-nez v0, :cond_a52_ussd_loop\n"
+                        "\n"
+                        "    invoke-virtual {p1}, Lcom/android/internal/telephony/imsphone/ImsPhoneMmiCode;->getUssdCallbackReceiver()Landroid/os/ResultReceiver;\n"
+                        "\n"
+                        "    move-result-object v0\n"
+                        "\n"
+                        "    if-nez v0, :cond_a52_ussd_loop\n"
+                        "\n"
+                        "    invoke-interface {v1}, Ljava/util/List;->clear()V\n"
+                        "\n"
+                        "    iget-object v0, p0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker$9;->this$0:Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;\n"
+                        "\n"
+                        "    iget-object v1, v0, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->mPhone:Lcom/android/internal/telephony/imsphone/ImsPhone;\n"
+                        "\n"
+                        "    invoke-virtual {v1}, Lcom/android/internal/telephony/imsphone/ImsPhone;->initiateSilentRedial()V\n"
+                        "\n"
+                        "    const-string v1, \"USSD IMS closed with mode=-1 before response; falling back to CS via silent redial.\"\n"
+                        "\n"
+                        "    invoke-virtual {v0, v1}, Lcom/android/internal/telephony/imsphone/ImsPhoneCallTracker;->log(Ljava/lang/String;)V\n"
+                        "\n"
+                        "    return-void\n"
+                        "\n"
+                        "    :cond_a52_ussd_orig\n"
+                        "\n"
+                    )
+                    new_body = new_body.replace(tail, injection + tail, 1)
+                    if new_body != body:
+                        text = text[: mm.start()] + new_body + text[mm.end() :]
+                        file_changed = True
+
+        if file_changed:
+            with open(target, "w") as f:
+                f.write(text)
+            changed = True
 
     ims_phone = _find_smali(
         out_dir,
@@ -10189,7 +10308,7 @@ def _patch_a52sxq_ims_ussd_fallback(out_dir: str) -> bool:
         with open(ims_phone, "r") as f:
             text = f.read()
         mm = re.search(
-            r"\.method .*onIncomingUSSD\(ILjava/lang/String;\)V\n.*?^\.end method",
+            r"\.method [^\n]*onIncomingUSSD\(ILjava/lang/String;\)V\n.*?^\.end method",
             text,
             re.S | re.M,
         )
