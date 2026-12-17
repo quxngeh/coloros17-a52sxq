@@ -385,12 +385,24 @@ USB MTP + ADB, Google Play Store + Quick Share.
 
 Flags: `--fs erofs|ext4` (default `erofs`, proven mountable on kernel 5.4.302 with
 `-zlz4hc -E legacy-compress`), `--work-dir`, `--reuse-cache`, `--keep-work`,
-`--adb-pubkey`, `--no-aperture`, `--allow-oversize`, `--bundle <dir>`, `--no-bundle`.
+`--adb-pubkey`, `--no-aperture`, `--allow-oversize`, `--bundle <dir>`,
+`--kernel 5.4|6.12`, `--no-bundle`.
 
 **Standalone by default:** when `a52sxq_stock/bundle/` exists (gitignored), its
 `vendor.img`/`odm.img` (written into super) and `boot`/`dtbo`/`vendor_boot`/`vbmeta`/
 `vbmeta_system` images are flashed byte-for-byte too, so the zip no longer needs
-PixelOS installed first. Dump them from a working device, e.g.
+PixelOS installed first. The default bundle is the **5.4** kernel set (3-rev DTBO
+covering board revisions 00/01/02) matching the PixelOS 5.4 vendor modules. The
+system image auto-adapts to both kernels via `ro.kernel.version`.
+
+`--kernel 6.12` (or `--bundle a52sxq_stock/bundle-6.12`) packages the experimental
+6.12.96 kernel set instead; it currently ships only a board-id 02 DTBO and should
+not be offered to r00/r01 units. 6.12 can also be applied to an installed 5.4 ROM
+with the standalone `ColorOS-Kernel-6.12.96-*` ZIPs; switching back requires a
+self-contained 5.4 restore ZIP that also rewrites `dtbo`/`vendor_boot` (the 5.4
+AnyKernel3 ZIP alone only replaces `boot` and `/vendor/lib/modules`).
+
+Dump stock images from a working device, e.g.
 `adb exec-out "su -c 'dd if=/dev/block/by-name/vendor_boot'" > a52sxq_stock/bundle/vendor_boot.img`
 (logical ones from `/dev/block/mapper/vendor` and `/dev/block/mapper/odm`).
 `--no-bundle` builds the old system/product-only zip.

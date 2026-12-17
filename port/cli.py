@@ -44,6 +44,19 @@ BUNDLE_RECOVERY_READONLY = ("vbmeta", "vbmeta_system")
 DEFAULT_BUNDLE_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle")
 )
+# Selectable complete image sets for --kernel. The default bundle is 5.4
+# (matches the PixelOS 5.4 vendor modules and stock's 3-rev DTBO covering
+# board revisions 00/01/02). 6.12 is experimental and ships only a board-id 02
+# DTBO, so r00/r01 units fail to find a matching overlay.
+KERNEL_BUNDLE_DIRS = {
+    "5.4": os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle-5.4")
+    ),
+    "6.12": os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle-6.12")
+    ),
+}
+DEFAULT_KERNEL = "5.4"
 # Appended to the ColorOS version in Settings > About device.
 A52SXQ_VERSION_LABEL = " | quxng"
 
@@ -1058,6 +1071,24 @@ def _load_labels(path: str | None):
 
 
 
+def _kernel_label(bundle_dir: str | None, kernel: str | None = None) -> str:
+    """Short label recorded in build-info.txt for the bundled kernel set."""
+    if kernel:
+        return kernel
+    if not bundle_dir:
+        return "none"
+    norm = os.path.abspath(bundle_dir)
+    for name, path in KERNEL_BUNDLE_DIRS.items():
+        if norm == path:
+            return name
+    base = os.path.basename(norm)
+    if base == "bundle" or base.endswith("-5.4"):
+        return "5.4"
+    if base.endswith("-6.12"):
+        return "6.12"
+    return base
+
+
 def _default_output_zip(display_id: str, date_str: str | None = None) -> str:
     mo = re.match(r"([A-Z0-9]+)_(\d+\.\d+\.\d+)", display_id or "")
     ver = mo.group(2) if mo else "17"
@@ -1257,6 +1288,7 @@ def repack_twrp_zip(
     allow_oversize: bool = False,
     bundle_dir: str | None = None,
     log=default_log,
+    kernel: str | None = None,
 ) -> str:
     """Rebuilds a port zip around the system/product images of an existing
     one: fresh update-binary and bundle, no firmware extraction or patching."""
@@ -1277,6 +1309,8 @@ def repack_twrp_zip(
     system_fs = meta.get("system.img", "(erofs)").split("(")[-1].split(")")[0]
     product_fs = meta.get("product.img", "(ext4)").split("(")[-1].split(")")[0]
     extra = {k: meta[k] for k in ("display_id", "fingerprint") if k in meta}
+    if kernel:
+        extra["kernel"] = kernel
     extra["repacked_from"] = os.path.basename(source_zip)
     tmp_out = output_zip
     if os.path.abspath(output_zip) == os.path.abspath(source_zip):
@@ -1570,6 +1604,14 @@ def main(argv=None) -> int:
         "a52sxq_stock/bundle when it exists)",
     )
     parser.add_argument(
+        "--kernel",
+        choices=tuple(KERNEL_BUNDLE_DIRS),
+        default=None,
+        help="kernel image set to bundle: 5.4 (default, verified on board "
+        "revisions 00-02) or 6.12 (experimental, board-id 02 only); "
+        "shorthand for --bundle a52sxq_stock/bundle-<kernel>",
+    )
+    parser.add_argument(
         "--no-bundle",
         action="store_true",
         help="system/product only; keep the installed vendor/odm/boot etc.",
@@ -1603,8 +1645,17 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.release and (args.adb_pubkey or args.permissive):
         parser.error("--release cannot be combined with --adb-pubkey or --permissive")
-    if args.no_bundle and args.bundle:
-        parser.error("--bundle and --no-bundle are mutually exclusive")
+    if args.no_bundle and (args.bundle or args.kernel):
+        parser.error("--no-bundle cannot be combined with --bundle or --kernel")
+    if args.bundle and args.kernel:
+        parser.error("--bundle and --kernel are mutually exclusive")
+    if args.kernel:
+        if not os.path.isdir(KERNEL_BUNDLE_DIRS[args.kernel]):
+            parser.error(
+                f"--kernel {args.kernel}: {KERNEL_BUNDLE_DIRS[args.kernel]} "
+                "is not a directory"
+            )
+        args.bundle = KERNEL_BUNDLE_DIRS[args.kernel]
     if args.bundle and not os.path.isdir(args.bundle):
         parser.error(f"--bundle: {args.bundle} is not a directory")
     if not args.bundle and not args.no_bundle:
@@ -1615,8 +1666,11 @@ def main(argv=None) -> int:
                 f"No {DEFAULT_BUNDLE_DIR}: building without bundled "
                 "vendor/odm/boot images (installed ones are kept)"
             )
+    kernel_label = _kernel_label(args.bundle, args.kernel)
     if args.bundle:
-        default_log(f"Bundling partition images from {args.bundle}")
+        default_log(
+            f"Bundling partition images from {args.bundle} (kernel {kernel_label})"
+        )
 
     if args.repack_from:
         # Positionals are "firmware output"; in repack mode only an output
@@ -1630,6 +1684,7 @@ def main(argv=None) -> int:
             os.path.join(args.work_dir, "repack"),
             allow_oversize=args.allow_oversize,
             bundle_dir=args.bundle,
+            kernel=kernel_label,
         )
         return 0
     if not args.firmware:
@@ -1663,6 +1718,8 @@ def main(argv=None) -> int:
     )
     timer.mark("build_partition_images")
     extra = {}
+    if args.bundle:
+        extra["kernel"] = kernel_label
     build_prop = os.path.join(stage_system, "system", "build.prop")
     if os.path.isfile(build_prop):
         with open(build_prop, errors="surrogateescape") as f:

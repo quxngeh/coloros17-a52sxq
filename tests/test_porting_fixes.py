@@ -6574,6 +6574,52 @@ def test_default_output_zip():
     )
 
 
+def test_a52sxq_kernel_bundle_labels():
+    import port.cli as port
+
+    assert port.DEFAULT_KERNEL == "5.4"
+    assert os.path.basename(port.DEFAULT_BUNDLE_DIR) == "bundle"
+    assert os.path.basename(port.KERNEL_BUNDLE_DIRS["5.4"]) == "bundle-5.4"
+    assert os.path.basename(port.KERNEL_BUNDLE_DIRS["6.12"]) == "bundle-6.12"
+    assert port._kernel_label(port.DEFAULT_BUNDLE_DIR) == "5.4"
+    assert port._kernel_label(port.KERNEL_BUNDLE_DIRS["5.4"]) == "5.4"
+    assert port._kernel_label(port.KERNEL_BUNDLE_DIRS["6.12"]) == "6.12"
+    assert port._kernel_label(None, "6.12") == "6.12"
+    assert port._kernel_label("/tmp/custom-5.4") == "5.4"
+    assert port._kernel_label("/tmp/custom-6.12") == "6.12"
+    assert port._kernel_label(None) == "none"
+    assert port._kernel_label("/tmp/custom") == "custom"
+
+
+def test_a52sxq_cli_kernel_and_bundle_mutually_exclusive():
+    import port.cli as port
+
+    with pytest.raises(SystemExit):
+        port.main(["--kernel", "5.4", "--bundle", "/tmp", "--repack-from", "a", "b"])
+    with pytest.raises(SystemExit):
+        port.main(["--kernel", "6.12", "--no-bundle", "fw.zip", "out.zip"])
+
+
+def test_a52sxq_build_twrp_zip_records_kernel_label(tmp_path):
+    import zipfile as zf
+    from port.cli import build_twrp_zip
+
+    system_img = tmp_path / "system.img"
+    product_img = tmp_path / "product.img"
+    _write_fake_erofs(system_img)
+    product_img.write_bytes(b"\x01" * 512)
+    out = tmp_path / "out.zip"
+    build_twrp_zip(
+        str(system_img),
+        str(product_img),
+        str(out),
+        extra_info={"kernel": "5.4"},
+        log=lambda m: None,
+    )
+    with zf.ZipFile(out) as z:
+        assert "kernel: 5.4" in z.read("build-info.txt").decode()
+
+
 def test_strip_prop_prefixes_game_voip_audio(tmp_path):
     from port.oplus import _STRIP_PROP_PREFIXES, _strip_conflicting_props
 
