@@ -2077,10 +2077,6 @@ def _patch_shared_uid_allowlist(out_dir: str) -> bool:
 
 _CARRIER_CONFIG_ENTRIES = (
     (
-        '<int name="carrier_ussd_method_int" value="1"/>',
-        "carrier_ussd_method_int",
-    ),
-    (
         '<boolean name="carrier_volte_available_bool" value="true"/>',
         "carrier_volte_available_bool",
     ),
@@ -2220,7 +2216,7 @@ def _patch_a52sxq_carrier_config(ctx: PatchContext) -> None:
     )
     with open(config_path, "w") as f:
         f.write(text)
-    ctx.log("Enabled USSD over IMS + VoLTE/WFC in oplus_carrier_config.xml")
+    ctx.log("Enabled VoLTE/WFC carrier config defaults in oplus_carrier_config.xml")
 
 
 # Optical UDFPS bridge for the Galaxy A52s 5G (Egis ET713).
@@ -9604,14 +9600,19 @@ def _patch_a52sxq_osense_memory_thresholds(ctx: PatchContext) -> None:
     # newline="" keeps the file's CRLF line endings untouched.
     with open(path, "r", encoding="utf-8", newline="") as f:
         text = f.read()
-    marker = "<!-- a52sxq: 6 GB thresholds scaled -->"
-    if marker in text:
+    new_marker = "<!-- a52sxq: 6/8 GB thresholds scaled -->"
+    legacy_marker = "<!-- a52sxq: 6 GB thresholds scaled -->"
+    if new_marker in text:
         return
+    # Cached trees may already carry the legacy pass where only total="6" was
+    # scaled: scale just total="8" and upgrade the marker, never re-scaling 6.
+    legacy = legacy_marker in text
+    mem_total_re = r'(<mem total="8" value=")([^"]+)(")' if legacy else r'(<mem total="(?:6|8)" value=")([^"]+)(")'
 
     scene_re = re.compile(
         r'(<scene name="(?:app_switch|launcher)[^"]*">)(.*?)(</scene>)', re.S
     )
-    mem_re = re.compile(r'(<mem total="6" value=")([^"]+)(")')
+    mem_re = re.compile(mem_total_re)
     count = 0
 
     def fix_scene(match: "re.Match[str]") -> str:
@@ -9630,10 +9631,13 @@ def _patch_a52sxq_osense_memory_thresholds(ctx: PatchContext) -> None:
     if not count:
         return
     newline = "\r\n" if "\r\n" in text else "\n"
-    text = text.replace("<resources>", "<resources>" + newline + "    " + marker, 1)
+    if legacy:
+        text = text.replace(legacy_marker, new_marker, 1)
+    else:
+        text = text.replace("<resources>", "<resources>" + newline + "    " + new_marker, 1)
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
-    ctx.log(f"Osense: scaled {count} 6 GB memory thresholds for a52sxq")
+    ctx.log(f"Osense: scaled {count} 6/8 GB memory thresholds for a52sxq")
 
 
 def _arm64_b_target(insn_off: int, word: int) -> int:

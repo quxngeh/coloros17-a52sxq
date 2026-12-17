@@ -29,8 +29,6 @@ ro.audio.setux.disable=true
 ro.oplus.audio.support.stepless_volume=false
 ro.oplus.audio.aidl_volume=false
 
-# Kernel 5.4 BPF compatibility (e.g. Samsung SM-A528B / a52sxq)
-ro.bpf.kver_override=5.10.239
 
 # Enable Qualcomm hardware Codec2 (fixes hardware video decode & 60fps live wallpapers)
 debug.stagefright.ccodec=4

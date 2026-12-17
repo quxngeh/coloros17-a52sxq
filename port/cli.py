@@ -36,7 +36,10 @@ BUNDLE_LOGICAL = ("vendor", "odm")
 BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
 # vbmeta sits on a write-protected UFS LUN (sde) on a52sxq: recovery gets
 # EROFS even though blockdev --getro is 0. Only Odin/Download mode writes it.
-BUNDLE_RECOVERY_READONLY = ("vbmeta",)
+# vbmeta_system is skipped in recovery too: the bundled donor image carries
+# flags=0x0 AVB hashes for the donor's own system/system_ext/product, which do
+# not match this port's rebuilt partitions and must never be flashed.
+BUNDLE_RECOVERY_READONLY = ("vbmeta", "vbmeta_system")
 # Bundled by default when present (gitignored, dumped from the device).
 DEFAULT_BUNDLE_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle")

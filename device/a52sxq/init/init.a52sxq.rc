@@ -12,6 +12,7 @@ on post-fs && property:ro.product.vendor.device=a52sxq
     mount none /system/etc/a52sxq/sec_touchscreen.kl /vendor/usr/keylayout/sec_touchscreen.kl bind
 
 on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4
+    setprop ro.bpf.kver_override 5.10.239
     mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind
 
 on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12

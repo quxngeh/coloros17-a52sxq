@@ -5,7 +5,6 @@ cur_usb="$(getprop sys.usb.state 2>/dev/null || echo "")"
 if [ -z "$cur_usb" ] || [ "$cur_usb" = "none" ]; then
     setprop sys.usb.config adb
 fi
-/system/bin/settings put global device_name "Galaxy A52s 5G"
 # Provisioning: OplusBootReg (com.coloros.bootreg) is installed, so the setup
 # wizard owns device_provisioned / user_setup_complete on first boot. Only
 # pre-provision when the wizard is absent (e.g. --no-aperture-style builds).
@@ -13,18 +12,28 @@ if ! pm path com.coloros.bootreg >/dev/null 2>&1; then
     /system/bin/settings put global device_provisioned 1
     /system/bin/settings put secure user_setup_complete 1
 fi
-/system/bin/settings put system key_is_open_prevent_mode 0
-/system/bin/settings put system oplus_customize_prevent_misoperation_enabled 0
 # Action Button (Plus Key) aura/splash animations from the right edge (A52s keys are on the right).
 /system/bin/settings put global action_button_position_direction 1
 
 if [ -b /dev/block/zram0 ] && [ -w /sys/block/zram0/disksize ]; then
+    mem_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+    target_zram=4294967296
+    if [ "$mem_kb" -gt 8388608 ] 2>/dev/null; then
+        target_zram=$(( (mem_kb / 2) * 1024 ))
+    fi
     cur_zram="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
-    if [ "$cur_zram" -lt 4000000000 ] 2>/dev/null; then
+    cur_algo="$(cat /sys/block/zram0/comp_algorithm 2>/dev/null || echo "")"
+    need_zram=0
+    [ "$cur_zram" -lt "$target_zram" ] 2>/dev/null && need_zram=1
+    case "$cur_algo" in
+        *"[lz4]"*) ;;
+        *) need_zram=1 ;;
+    esac
+    if [ "$need_zram" = "1" ]; then
         if swapoff /dev/block/zram0 2>/dev/null; then
             echo 1 > /sys/block/zram0/reset 2>/dev/null || true
-            echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
-            echo 4294967296 > /sys/block/zram0/disksize 2>/dev/null || true
+            echo lz4 > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+            echo "$target_zram" > /sys/block/zram0/disksize 2>/dev/null || true
             mkswap /dev/block/zram0 >/dev/null 2>&1 || true
             swapon /dev/block/zram0 -p 32758 2>/dev/null || swapon /dev/block/zram0 2>/dev/null || true
         fi
@@ -52,38 +61,15 @@ fi
 # keeps getting denied. Relabel it here so the kmsg_debug_device allows apply.
 [ -e /dev/kmsg_debug ] && chcon u:object_r:kmsg_debug_device:s0 /dev/kmsg_debug 2>/dev/null || true
 
-# Minor Mode off: disable only the Minor Mode entry points inside ColorOS
-# Digital Wellbeing (com.coloros.digitalwellbeing); the app itself stays.
-for comp in \
-    com.coloros.digitalwellbeing/com.coloros.minorsmode.ui.LauncherActivity \
-    com.coloros.digitalwellbeing/com.coloros.minorsmode.qstile.MinorsModeQSTileService \
-    com.coloros.digitalwellbeing/com.coloros.minorsmode.receiver.BootCompleteReceiver; do
-    pm disable "$comp" 2>/dev/null || true
-done
-
-# Smooth transitions on Adreno 642L: keep ColorOS material blur (dock, panels,
-# shade) but skip the full-screen backdrop blur during app open/close, which
-# costs ~11ms/frame (p50 21ms/26% janky -> 10ms/4.5% janky on the tap harness).
-/system/bin/settings put system system_material_blur_enable 1 2>/dev/null || true
-/system/bin/settings put system animationBlurrySwitch 0 2>/dev/null || true
-
-# Crisp COINDC O-Haptics
-/system/bin/settings put system haptic_feedback_intensity 1 2>/dev/null || true
-/system/bin/settings put system hardware_haptic_feedback_intensity 1 2>/dev/null || true
-
 # Ensure GMS / GSF / Play Store stay enabled (fixes CN GMS lock on boot/dirty flash)
 pm enable com.google.android.gms 2>/dev/null || true
 pm enable com.google.android.gsf 2>/dev/null || true
 pm enable com.android.vending 2>/dev/null || true
 /system/bin/settings delete system disable_gms_apps_settings 2>/dev/null || true
 
-# Preinstalled Google apps: enable + make Gboard the default IME
+# Preinstalled Google apps stay enabled
 pm enable com.google.android.inputmethod.latin 2>/dev/null || true
 pm enable com.android.chrome 2>/dev/null || true
-if pm path com.google.android.inputmethod.latin >/dev/null 2>&1; then
-    ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
-    ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
-fi
 
 # Google Quick Share receive surface + QS tile
 pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.ReceiveSurfaceService 2>/dev/null || true
@@ -99,12 +85,6 @@ if ! cmd package query-services --user 0 --brief -a android.service.quicksetting
         pm default-state --user 0 "$dax_tile" 2>/dev/null || true
     fi
 fi
-
-cur_tiles="$(/system/bin/settings get secure oplus_sysui_qs_tiles 2>/dev/null || echo "")"
-case "$cur_tiles" in
-    ""|"null"|*SharingTileService*) ;;
-    *) /system/bin/settings put secure oplus_sysui_qs_tiles "${cur_tiles},custom(com.google.android.gms/.nearby.sharing.SharingTileService)" 2>/dev/null || true ;;
-esac
 
 # GMS push reliability: doze whitelist + background ops + no_frozen
 for pkg in com.google.android.gms com.google.android.gsf com.android.vending com.google.android.inputmethod.latin com.android.chrome; do
@@ -122,10 +102,52 @@ for pkg in com.google.android.gms com.google.android.gsf com.android.vending com
 done
 /system/bin/settings put secure no_frozen "$cur_nf" 2>/dev/null || true
 
-# Reversible CN-only service debloat (re-enable any time with pm enable)
-for pkg in com.baidu.input_oppo com.heytap.mcs com.oppo.instant.local.service com.coloros.regservice com.oppo.ctautoregist com.heytap.quicksearchbox com.oplus.metis com.oplus.deepthinker com.heytap.health com.finshell.wallet com.oplus.keyboard andes.oplus.documentsreader com.heytap.reader com.sohu.inputmethod.sogouoem com.oplus.consumerIRApp; do
-    pm disable-user --user 0 $pkg 2>/dev/null || true
-done
+# One-time user-customizable defaults: applied once per install so users can
+# change any of these in Settings without the boot script clobbering them.
+if [ "$(/system/bin/settings get global a52sxq_defaults_applied 2>/dev/null)" != "1" ]; then
+    /system/bin/settings put global device_name "Galaxy A52s 5G"
+    /system/bin/settings put system key_is_open_prevent_mode 0
+    /system/bin/settings put system oplus_customize_prevent_misoperation_enabled 0
+
+    # Minor Mode off: disable only the Minor Mode entry points inside ColorOS
+    # Digital Wellbeing (com.coloros.digitalwellbeing); the app itself stays.
+    for comp in \
+        com.coloros.digitalwellbeing/com.coloros.minorsmode.ui.LauncherActivity \
+        com.coloros.digitalwellbeing/com.coloros.minorsmode.qstile.MinorsModeQSTileService \
+        com.coloros.digitalwellbeing/com.coloros.minorsmode.receiver.BootCompleteReceiver; do
+        pm disable "$comp" 2>/dev/null || true
+    done
+
+    # Smooth transitions on Adreno 642L: keep ColorOS material blur (dock, panels,
+    # shade) but skip the full-screen backdrop blur during app open/close, which
+    # costs ~11ms/frame (p50 21ms/26% janky -> 10ms/4.5% janky on the tap harness).
+    /system/bin/settings put system system_material_blur_enable 1 2>/dev/null || true
+    /system/bin/settings put system animationBlurrySwitch 0 2>/dev/null || true
+
+    # Crisp COINDC O-Haptics
+    /system/bin/settings put system haptic_feedback_intensity 1 2>/dev/null || true
+    /system/bin/settings put system hardware_haptic_feedback_intensity 1 2>/dev/null || true
+
+    # Make Gboard the default IME once; the user can switch away afterwards.
+    if pm path com.google.android.inputmethod.latin >/dev/null 2>&1; then
+        ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
+        ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
+    fi
+
+    # Quick Share QS tile append (users can rearrange tiles afterwards).
+    cur_tiles="$(/system/bin/settings get secure oplus_sysui_qs_tiles 2>/dev/null || echo "")"
+    case "$cur_tiles" in
+        ""|"null"|*SharingTileService*) ;;
+        *) /system/bin/settings put secure oplus_sysui_qs_tiles "${cur_tiles},custom(com.google.android.gms/.nearby.sharing.SharingTileService)" 2>/dev/null || true ;;
+    esac
+
+    # Reversible CN-only service debloat (re-enable any time with pm enable)
+    for pkg in com.baidu.input_oppo com.heytap.mcs com.oppo.instant.local.service com.coloros.regservice com.oppo.ctautoregist com.heytap.quicksearchbox com.oplus.metis com.oplus.deepthinker com.heytap.health com.finshell.wallet com.oplus.keyboard andes.oplus.documentsreader com.heytap.reader com.sohu.inputmethod.sogouoem com.oplus.consumerIRApp; do
+        pm disable-user --user 0 $pkg 2>/dev/null || true
+    done
+
+    /system/bin/settings put global a52sxq_defaults_applied 1 2>/dev/null || true
+fi
 
 # UMS (com.oplus.pantanal.ums) must stay enabled: it serves Live Alerts and
 # the lock screen "Add widget" card list. Older builds disabled it here, and

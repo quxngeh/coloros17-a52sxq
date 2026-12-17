@@ -513,12 +513,56 @@ def test_a52sxq_init_provisions_without_disabling_smooth_corners():
     assert "settings put global device_provisioned 1" in guard
     assert "settings put secure user_setup_complete 1" in guard
     assert "settings put system key_is_open_prevent_mode 0" in script_text
+    # ZRAM: lz4 (zstd costs too much CPU on the A52s) + dynamic sizing
+    # (fixed 4 GB on 6 GB units, half of RAM on 8 GB units).
     assert "echo lz4 > /sys/block/zram0/comp_algorithm" in script_text
-    assert "echo 4294967296 > /sys/block/zram0/disksize" in script_text
+    assert "zstd" not in script_text
+    assert "target_zram=4294967296" in script_text
+    assert "target_zram=$(( (mem_kb / 2) * 1024 ))" in script_text
+    assert 'echo "$target_zram" > /sys/block/zram0/disksize' in script_text
     assert "cat /sys/block/zram0/disksize" in script_text
     assert "swapoff /dev/block/zram0" in script_text
     assert "echo 100 > /proc/sys/vm/swappiness" in script_text
     assert "echo 0 > /proc/sys/vm/page-cluster" in script_text
+
+    # One-time sentinel: user-customizable defaults are applied once per
+    # install so the boot script never clobbers user changes afterwards.
+    sentinel_start = script_text.index(
+        'if [ "$(/system/bin/settings get global a52sxq_defaults_applied'
+    )
+    sentinel_end = script_text.index(
+        "put global a52sxq_defaults_applied 1", sentinel_start
+    )
+    sentinel = script_text[sentinel_start:sentinel_end]
+    before_sentinel = script_text[:sentinel_start]
+    for one_time in (
+        'settings put global device_name "Galaxy A52s 5G"',
+        "settings put system key_is_open_prevent_mode 0",
+        "oplus_customize_prevent_misoperation_enabled 0",
+        "animationBlurrySwitch 0",
+        "system_material_blur_enable 1",
+        "haptic_feedback_intensity 1",
+        "com.coloros.digitalwellbeing/com.coloros.minorsmode.ui.LauncherActivity",
+        "ime set com.google.android.inputmethod.latin",
+        "oplus_sysui_qs_tiles",
+        "com.baidu.input_oppo",
+    ):
+        assert one_time in sentinel, one_time
+    # Hardware/GMS/reliability invariants must run on EVERY boot instead.
+    for invariant in (
+        "setprop sys.usb.config adb",
+        "pm path com.coloros.bootreg",
+        "action_button_position_direction 1",
+        "aot_enable,1",
+        "kmsg_debug",
+        "pm enable com.google.android.gms ",
+        "pm enable com.oplus.pantanal.ums",
+        "pm enable com.coloros.assistantscreen",
+        "a52sxq_ota_components_off",
+    ):
+        assert invariant not in sentinel, invariant
+    assert "action_button_position_direction 1" in before_sentinel
+    assert "setprop sys.usb.config adb" in before_sentinel
 
     assert (
         "service a52sxq_boot_setup /system/bin/sh /system/bin/a52sxq-boot-setup.sh"
@@ -718,7 +762,22 @@ def test_a52sxq_setprop_and_device_name():
     assert "dalvik.vm.systemservercompilerfilter=speed" in system_prop
     assert "debug.renderengine.backend=skiaglthreaded" in system_prop
     assert "debug.sf.hwc.min.duration=1700000" in system_prop
-    assert "ro.bpf.kver_override=5.10.239" in system_prop
+    # ro.bpf.kver_override is a 5.4-only BPF shim: it must never be a global
+    # system.prop (6.12 would lie about its kernel version); it lives in the
+    # 5.4-gated post-fs block of init.a52sxq.rc instead.
+    assert "ro.bpf.kver_override" not in system_prop
+    rc_text = (
+        repo / "device" / "a52sxq" / "init" / "init.a52sxq.rc"
+    ).read_text()
+    bpf54 = rc_text.index(
+        "on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4"
+    )
+    bpf612 = rc_text.index(
+        "on post-fs && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=6.12"
+    )
+    block54 = rc_text[bpf54:bpf612]
+    assert "setprop ro.bpf.kver_override 5.10.239" in block54
+    assert "ro.bpf.kver_override" not in rc_text[bpf612:]
     assert "use_phase_offsets_as_durations" not in system_prop
     assert "debug.sf.late.sf.duration" not in system_prop
     assert "debug.sf.late.app.duration" not in system_prop
@@ -1322,7 +1381,9 @@ def test_patch_a52sxq_carrier_config(tmp_path):
 
     _patch_a52sxq_carrier_config(ctx)
     text = config.read_text()
-    assert '<int name="carrier_ussd_method_int" value="1"/>' in text
+    # carrier_ussd_method_int=1 broke USSD balance-check codes on some
+    # carriers (session never reaches the CS network); it must stay absent.
+    assert "carrier_ussd_method_int" not in text
     assert (
         '<boolean name="carrier_volte_available_bool" value="true"/>' in text
     )
@@ -1330,16 +1391,16 @@ def test_patch_a52sxq_carrier_config(tmp_path):
         '<boolean name="carrier_wfc_ims_available_bool" value="true"/>' in text
     )
     assert "world_phone_bool" in text
-    assert text.index("carrier_ussd_method_int") < text.index(
+    assert text.index("carrier_volte_available_bool") < text.index(
         "</carrier_config>"
     )
-    assert any("USSD over IMS" in m for m in messages)
+    assert any("VoLTE/WFC carrier config defaults" in m for m in messages)
 
     # idempotent
     before = config.read_text()
     _patch_a52sxq_carrier_config(ctx)
     assert config.read_text() == before
-    assert config.read_text().count("carrier_ussd_method_int") == 1
+    assert config.read_text().count("carrier_volte_available_bool") == 1
 
 
 def test_patch_a52sxq_carrier_config_noop_without_partition(tmp_path):
@@ -5308,7 +5369,8 @@ def test_a52sxq_powerhint_config_valid_and_mounted():
     assert "vendor.qti.hardware.display.composer-service" in boot_setup
     assert "/dev/cpuset/sf/tasks" in boot_setup
     assert "/dev/cpuset/foreground/cpus" in boot_setup
-    assert "echo zstd > /sys/block/zram0/comp_algorithm" in boot_setup
+    assert "echo lz4 > /sys/block/zram0/comp_algorithm" in boot_setup
+    assert "zstd" not in boot_setup
 
     cil = (repo / "device/a52sxq/sepolicy/a52sxq_boot_avcs.cil").read_text()
     for rule in (
@@ -5373,10 +5435,35 @@ def test_a52sxq_osense_memory_thresholds(tmp_path):
     assert "\n" not in text.replace("\r\n", "")  # CRLF preserved
     assert 'total="6" value="350|600|800|950|1100"' in text
     assert 'total="6" value="350-500-79|950-1100-19|1100-1200-0"' in text
-    # 8 GB tier and non-switch scenes untouched.
-    assert 'total="8" value="1000|1100|1200|1300|1500"' in text
+    # BOTH tiers scale in app_switch/launcher scenes: 8 GB A52s units hit the
+    # same over-eager kills in the total="8" tier.
+    assert 'total="8" value="600|650|700|800|900"' in text
+    assert 'total="8" value="1000|1100|1200|1300|1500"' not in text
+    assert "<!-- a52sxq: 6/8 GB thresholds scaled -->" in text
+    # Non-switch scenes untouched.
     assert 'total="6" value="1000|1300|2048"' in text
     assert 'total="6" value="2100 1800 2100 1536"' in text
+
+    # Legacy migration: a cached tree where only total="6" was scaled must
+    # scale total="8" without double-scaling total="6", and upgrade marker.
+    legacy_text = original.replace(
+        'total="6" value="600|1000|1300|1600|1800"',
+        'total="6" value="350|600|800|950|1100"',
+    ).replace(
+        "<resources>",
+        "<resources>\r\n    <!-- a52sxq: 6 GB thresholds scaled -->",
+        1,
+    )
+    cfg.write_bytes(legacy_text.encode())
+    _patch_a52sxq_osense_memory_thresholds(Ctx())
+    migrated = cfg.read_text()
+    assert 'total="6" value="350|600|800|950|1100"' in migrated
+    assert 'total="8" value="600|650|700|800|900"' in migrated
+    assert "<!-- a52sxq: 6/8 GB thresholds scaled -->" in migrated
+    assert "<!-- a52sxq: 6 GB thresholds scaled -->" not in migrated
+    # double-scaling guard: 350 would become 200 if 6 GB were re-scaled
+    assert 'total="6" value="200|' not in migrated
+    cfg.write_bytes(original.encode())
 
 
 def test_a52sxq_udfps_helper_injected_handlers_are_typed():
@@ -5833,11 +5920,26 @@ def test_a52sxq_build_twrp_zip_bundle_reserve_guard(tmp_path, monkeypatch):
         )
 
 
+def test_a52sxq_bundle_recovery_readonly_covers_both_vbmetas():
+    from port.cli import BUNDLE_RECOVERY_READONLY, render_update_binary
+
+    # vbmeta sits on a write-protected LUN; vbmeta_system carries donor
+    # flags=0x0 AVB hashes for the donor's own logical partitions, so TWRP
+    # must never flash either.
+    assert "vbmeta" in BUNDLE_RECOVERY_READONLY
+    assert "vbmeta_system" in BUNDLE_RECOVERY_READONLY
+    binary = render_update_binary(
+        8192, 4096, bundle={"vbmeta": 65536, "vbmeta_system": 65536}
+    )
+    assert "by-name/vbmeta" not in binary
+    assert "WARNING: vbmeta" not in binary
+
+
 def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
     from port.cli import render_update_binary
 
     binary = render_update_binary(
-        8192, 4096, bundle={"vbmeta": 65536, "boot": 100663296}
+        8192, 4096, bundle={"vbmeta": 65536, "vbmeta_system": 65536, "boot": 100663296}
     )
     # mksh cannot redirect to TWRP's OUTFD=31 with >&N
     assert ">&$OUTFD" not in binary
@@ -5850,6 +5952,9 @@ def test_a52sxq_update_binary_vbmeta_readonly_and_outfd():
     # disabled vbmeta flashed to boot TWRP, so skip flashing/warning on it.
     assert "by-name/vbmeta" not in binary
     assert "WARNING: vbmeta" not in binary
+    # vbmeta_system carries donor flags=0x0 AVB hashes for the donor's own
+    # logical partitions; flashing it in recovery would break AVB chaining.
+    assert "vbmeta_system" not in binary
     assert 'abort "boot.img write failed"' in binary
 
 
