@@ -928,3 +928,22 @@
 (dontaudit surfaceflinger default_android_hwservice (hwservice_manager (find)))
 (dontaudit platform_app default_android_hwservice (hwservice_manager (find)))
 (dontaudit platform_app vendor_hal_display_config_hwservice (hwservice_manager (find)))
+;; ColorOS TCM receiver (com.coloros.phonemanager, com.oplus.matrix) talks to
+;; the vendor dpmd socket /dev/socket/tcm (vendor_dpmtcm_socket).
+(allow oplus_phonemanager_app vendor_dpmtcm_socket (sock_file (write)))
+(allow platform_app_36 vendor_dpmtcm_socket (sock_file (write)))
+;; PowerHAL ADPF setsched on app threads.
+(allow hal_power_default appdomain (process (setsched)))
+;; Absent Oplus perf2 HAL lookups (vendor never shipped the service).
+(allow vendor_wlc_app vendor_hal_perf2_service (service_manager (find)))
+(allow permissioncontroller_app vendor_hal_perf2_service (service_manager (find)))
+(allow oplus_phonemanager_app vendor_hal_perf2_service (service_manager (find)))
+(allow priv_app_36 vendor_hal_perf2_service (service_manager (find)))
+(allow vendor_wlc_app vendor_hal_perf_hwservice (hwservice_manager (find)))
+(allow oplus_phonemanager_app vendor_hal_perf_hwservice (hwservice_manager (find)))
+(allow priv_app_36 vendor_hal_perf_hwservice (hwservice_manager (find)))
+;; Minor daemon/system reads observed in dmesg.
+(allow debuglog sysfs_mem_sleep (file (getattr)))
+(allow system_app build_bootimage_prop (file (read)))
+(allow mediaserver audio_config_prop (file (read)))
+(allow mmlistservice appdomain (dir (search)))

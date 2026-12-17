@@ -5068,6 +5068,9 @@ def test_a52sxq_enforcing_cil_efs_tsp_and_gen_allows():
         "(allow mediaprovider vendor_hal_perf_default (binder (call)))",
         "(allow priv_app_36 default_android_service (service_manager (find)))",
         "(allow priv_app_36 vendor_dpmd (unix_stream_socket (connectto)))",
+        "(allow oplus_phonemanager_app vendor_dpmtcm_socket (sock_file (write)))",
+        "(allow platform_app_36 vendor_dpmtcm_socket (sock_file (write)))",
+        "(allow hal_power_default appdomain (process (setsched)))",
     ):
         assert required in cil
 
