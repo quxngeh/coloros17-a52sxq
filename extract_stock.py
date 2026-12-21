@@ -137,15 +137,71 @@ def _copy_ims(system_ext: str | None, out_dir: str) -> list[str]:
     return copied
 
 
-def _copy_nfc(roots: dict[str, str | None], out_dir: str) -> list[str]:
+def _extract_nfc_from_apex(
+    roots: dict[str, str | None], work_dir: str
+) -> str | None:
+    """Unpack com.android.nfcservices.(c)apex if present and return its dir."""
+    import zipfile
+    import port
+
+    search = [roots["system"], roots["system_ext"], roots["product"]]
+    apex = _find_first(
+        search,
+        (
+            os.path.join("apex", "com.android.nfcservices.capex"),
+            os.path.join("apex", "com.android.nfcservices.apex"),
+        ),
+    )
+    if not apex:
+        return None
+
+    apex_work = os.path.join(work_dir, "nfc_apex")
+    apex_out = os.path.join(apex_work, "payload")
+    shutil.rmtree(apex_work, ignore_errors=True)
+    os.makedirs(apex_work, exist_ok=True)
+
+    inner_zip = apex
+    with zipfile.ZipFile(apex) as zf:
+        if "original_apex" in zf.namelist():
+            inner_zip = zf.extract("original_apex", apex_work)
+    with zipfile.ZipFile(inner_zip) as zf:
+        if "apex_payload.img" not in zf.namelist():
+            return None
+        payload_img = zf.extract("apex_payload.img", apex_work)
+
+    fs_type = port.detect_filesystem(payload_img)
+    if port.unpack_filesystem(payload_img, apex_out, fs_type=fs_type) != 0:
+        return None
+    return apex_out
+
+
+def _copy_nfc(
+    roots: dict[str, str | None], out_dir: str, work_dir: str
+) -> list[str]:
     copied: list[str] = []
     search = [roots["system"], roots["system_ext"], roots["product"]]
     nfc_out = os.path.join(out_dir, "nfc")
+    apex_dir: str | None = None
 
     apk = _find_first(
         search,
         (os.path.join("priv-app", "NfcNci", "NfcNci.apk"),),
     )
+    if not apk:
+        apex_dir = _extract_nfc_from_apex(roots, work_dir)
+        if apex_dir:
+            search.append(apex_dir)
+            priv_app = os.path.join(apex_dir, "priv-app")
+            if os.path.isdir(priv_app):
+                for entry in sorted(os.listdir(priv_app)):
+                    if entry.startswith("NfcNci"):
+                        candidate = os.path.join(priv_app, entry)
+                        for f in sorted(os.listdir(candidate)):
+                            if f.endswith(".apk"):
+                                apk = os.path.join(candidate, f)
+                                break
+                    if apk:
+                        break
     if apk:
         _copy_file(apk, os.path.join(nfc_out, "priv-app", "NfcNci", "NfcNci.apk"))
         copied.append("nfc/priv-app/NfcNci/NfcNci.apk")
@@ -376,7 +432,7 @@ def main(argv=None) -> int:
 
     copied: list[str] = []
     copied.extend(_copy_ims(roots["system_ext"], args.out))
-    copied.extend(_copy_nfc(roots, args.out))
+    copied.extend(_copy_nfc(roots, args.out, args.work_dir))
     copied.extend(_copy_camera(roots, args.out))
     copied.extend(_copy_face(roots, args.out))
     if os.path.isfile(os.path.join(args.out, "face", "ParanoidSense.apk")):
