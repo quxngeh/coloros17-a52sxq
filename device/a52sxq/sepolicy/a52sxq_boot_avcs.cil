@@ -948,6 +948,91 @@
 (allow mediaserver audio_config_prop (file (read)))
 (allow mmlistservice appdomain (dir (search)))
 
+; ---- 2026-12-22 donor/Global enforcing fixes (permissive boot capture) ----
+; Bluetooth queries OPLUS/NFC/charger services that are either unshipped or
+; reached through the generic fallback labels, and sets the vendor snoop prop.
+(allow bluetooth default_android_service (service_manager (find)))
+(allow bluetooth default_android_hwservice (hwservice_manager (find)))
+(allow bluetooth vendor_hal_perf2_service (service_manager (find)))
+(allow bluetooth ISubsysService (service_manager (find)))
+(allow bluetooth a52sxq_charger_service (service_manager (find)))
+(allow bluetooth vendor_default_prop (property_service (set)))
+; Radio (phone process) RenderThread also allocates through ION on 5.4.
+(allow radio ion_device (chr_file (getattr ioctl lock map open read watch watch_reads)))
+
+; ---- 2026-12-22 remaining permissive-boot denials ----
+; ColorOS platform apps read vendor feature props (Settings intelligence,
+; ExternalStorage, com.oplus.linker).
+(allow vendor_wlc_app vendor_system_prop (file (getattr map open read)))
+; rkpdapp looks up the absent OPLUS perf HIDL hwservice like other clients.
+(allow rkpdapp vendor_hal_perf_hwservice (hwservice_manager (find)))
+; nandswap stats helper queries meminfo/cache directory attributes.
+(allow nandswap proc_meminfo (file (getattr)))
+(allow nandswap cache_file (dir (getattr)))
+; com.oplus.linker adjusts its /mnt/user/0 mount point attributes.
+(allow platform_app_36 mnt_user_file (dir (setattr)))
+; ColorOS boot scripts mount/configure debugfs for kernel/debug knobs.
+(allow init debugfs (filesystem (mount)))
+(allow init debugfs (dir (mounton)))
+(allow vendor_init debugfs (lnk_file (read)))
+(allow vendor_init debugfs (file (setattr)))
+
+; ---- 2026-12-22 enforcing boot capture #2 (Global donor, 5.4 kernel) ----
+; Apps and vendor services read ColorOS feature, Bluetooth and Gboard props.
+(allow appdomain vendor_system_prop (file (getattr map open read)))
+(allow appdomain bluetooth_prop (file (getattr map open read)))
+(allow appdomain bluetooth_lea_prop (file (getattr map open read)))
+(allow appdomain gboard_prop (file (getattr map open read)))
+(allow system_server gboard_prop (file (getattr map open read)))
+(allow vendor_qtidataservices_app vendor_system_prop (file (getattr map open read)))
+(allow vendor_qtidataservices_app default_prop (file (getattr map open read)))
+(allow vendor_timeservice_app vendor_system_prop (file (getattr map open read)))
+(allow vendor_timeservice_app default_prop (file (getattr map open read)))
+(allow vendor_dataservice_app vendor_system_prop (file (getattr map open read)))
+(allow vendor_location_app vendor_system_prop (file (getattr map open read)))
+(allow oplus_phonemanager_app vendor_system_prop (file (getattr map open read)))
+(allow oplus_phonemanager_app vendor_hal_perf_default (binder (call)))
+; Absent OPLUS/QTI perf HAL lookups (service not shipped on this vendor).
+(allow vendor_location_app vendor_hal_perf2_service (service_manager (find)))
+(allow vendor_location_app vendor_hal_perf_hwservice (hwservice_manager (find)))
+(allow vendor_dataservice_app vendor_hal_perf2_service (service_manager (find)))
+(allow vendor_timeservice_app vendor_hal_perf2_service (service_manager (find)))
+(allow vendor_qtidataservices_app vendor_hal_perf2_service (service_manager (find)))
+(allow adservices vendor_hal_perf2_service (service_manager (find)))
+(allow adservices vendor_hal_perf_hwservice (hwservice_manager (find)))
+(allow mediaprovider_app vendor_hal_perf2_service (service_manager (find)))
+(allow mediaprovider_app vendor_hal_perf_hwservice (hwservice_manager (find)))
+; ADPF PowerHAL setsched on app threads; the platform MLS constraint on
+; process:setsched requires the source type in mlstrustedsubject.
+(typeattributeset mlstrustedsubject (hal_power_default))
+; ColorOS com.oplus.linker setattrs its /mnt/user/0 mountpoint; dir:setattr
+; is blocked by the MLS constraint unless the mountpoint is a trusted object.
+(typeattributeset mlstrustedobject (mnt_user_file))
+; ColorOS system_app/isolated_app/vendor daemons and boot helpers.
+(allow system_app self (netlink_kobject_uevent_socket (setopt)))
+(allow system_app storage_config_prop (file (getattr map open read)))
+(allow system_app proc_filesystems (file (getattr open read)))
+(allow system_server system_data_root_file (dir (write add_name)))
+(allow isolated_app oplus_vrr_service (service_manager (find)))
+(allow appdomain a52sxq_cryptoeng_service (service_manager (find)))
+(allow platform_app cgroup (dir (search)))
+(allow platform_app cgroup_v2 (dir (search)))
+(allow debuglog a52sxq_touchpanel_proc (dir (getattr search)))
+(allow debuglog a52sxq_touchpanel_proc (file (getattr open read)))
+(allow priv_app_36 kevent_data_file (dir (getattr)))
+(allow webview_zygote zygote_tmpfs (file (getattr map open read)))
+(allow vold_prepare_subdirs checkin_data_file (dir (relabelfrom)))
+(allow a52sxq_init swap_block_device (blk_file (ioctl)))
+(allow a52sxq_init sysfs_sec_touchscreen (dir (search)))
+(allow a52sxq_init tmpfs (chr_file (getattr relabelfrom)))
+(allow a52sxq_init kmsg_debug_device (chr_file (getattr relabelto)))
+(allow a52sxq_charger vendor_default_prop (file (getattr map open read)))
+; Unshipped HAL lookups and diagnostic cmdline reads: audit-only noise.
+(dontaudit radio vendor_hal_datafactory_hwservice (hwservice_manager (find)))
+(dontaudit nfc default_android_hwservice (hwservice_manager (find)))
+(dontaudit debuglog default_android_service (service_manager (find)))
+(dontaudit mmlistservice mediaprovider_app (file (read)))
+
 ; ---- 2026-12-22 enforcing boot capture #3 (snapshot 17:24) ----
 (allow mediaswcodec vendor_default_prop (file (getattr map open read)))
 (allow audioserver opluscamera_app (file (getattr open read)))
