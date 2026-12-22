@@ -50,6 +50,16 @@ fi
 # keeps getting denied. Relabel it here so the kmsg_debug_device allows apply.
 [ -e /dev/kmsg_debug ] && chcon u:object_r:kmsg_debug_device:s0 /dev/kmsg_debug 2>/dev/null || true
 
+# Dirty-flashed or upgraded builds may leave com.android.imsstack's DE data
+# directory labeled app_data_file instead of radio_data_file; restore it so
+# the radio domain can access its DE storage without AVC denials.
+if [ -d /data/user_de/0/com.android.imsstack ]; then
+    case "$(ls -ldZ /data/user_de/0/com.android.imsstack 2>/dev/null)" in
+        *:radio_data_file:*) ;;
+        *) chcon -R u:object_r:radio_data_file:s0 /data/user_de/0/com.android.imsstack 2>/dev/null || true ;;
+    esac
+fi
+
 # Minor Mode off: disable only the Minor Mode entry points inside ColorOS
 # Digital Wellbeing (com.coloros.digitalwellbeing); the app itself stays.
 for comp in \

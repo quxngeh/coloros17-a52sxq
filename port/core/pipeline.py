@@ -205,13 +205,6 @@ def patch_selinux(ctx: PatchContext) -> None:
                 "genfscon",
             )
 
-    # Enables logcat.
-    fsops.sub_lines(
-        plat_file_contexts,
-        r"u:object_r:logcat_exec:s0",
-        r"u:object_r:logd_exec:s0",
-    )
-
 
 def add_64bit_props(ctx: PatchContext) -> None:
     system = ctx.system_root()

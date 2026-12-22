@@ -922,3 +922,9 @@
 (dontaudit surfaceflinger default_android_hwservice (hwservice_manager (find)))
 (dontaudit platform_app default_android_hwservice (hwservice_manager (find)))
 (dontaudit platform_app vendor_hal_display_config_hwservice (hwservice_manager (find)))
+;; AOSP ImsMedia (com.android.telephony.imsmedia, u:r:radio:s0) calls
+;; android::requestPriority() on SocketMonitorThread and IAudioPlayerNode,
+;; which loops forever calling getService("scheduling_policy") when denied,
+;; deadlocking AudioManager::closeSession() and causing every subsequent
+;; VoLTE call to drop after ~2s with CODE_MEDIA_INIT_FAILED (401).
+(allow radio scheduling_policy_service (service_manager (find)))

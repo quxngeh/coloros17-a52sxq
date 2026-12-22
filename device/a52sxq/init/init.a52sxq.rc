@@ -1,9 +1,11 @@
-on post-fs-data && property:ro.product.vendor.device=a52sxq
-    chown system system /sys/class/power_supply/battery/batt_full_capacity
-    chmod 0664 /sys/class/power_supply/battery/batt_full_capacity
+on post-fs-data && property:ro.product.vendor.device=a52sxq && property:ro.kernel.version=5.4
     mount none /system/bin/netbpfload_a52sxq /apex/com.android.tethering/bin/netbpfload bind
     mount none /system/lib64/libnetd_updatable_a52sxq.so /apex/com.android.tethering/lib64/libnetd_updatable.so bind
     mount none /system/lib64/libservice-connectivity_a52sxq.so /apex/com.android.tethering/lib64/libservice-connectivity.so bind
+
+on post-fs-data && property:ro.product.vendor.device=a52sxq
+    chown system system /sys/class/power_supply/battery/batt_full_capacity
+    chmod 0664 /sys/class/power_supply/battery/batt_full_capacity
     mount none /system/etc/a52sxq/display_id_4630947232161729154.xml /vendor/etc/displayconfig/display_id_4630947232161729154.xml bind
     mount none /system/etc/a52sxq/audio_effects.xml /vendor/etc/audio_effects.xml bind
     mount none /system/etc/a52sxq/powerhint_a52sxq.json /vendor/etc/powerhint.json bind

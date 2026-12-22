@@ -38,7 +38,9 @@ BUNDLE_LOGICAL = ("vendor", "odm")
 BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
 # vbmeta sits on a write-protected UFS LUN (sde) on a52sxq: recovery gets
 # EROFS even though blockdev --getro is 0. Only Odin/Download mode writes it.
-BUNDLE_RECOVERY_READONLY = ("vbmeta",)
+# vbmeta_system is skipped in recovery too: donor AVB hashes never match
+# this port's rebuilt partitions.
+BUNDLE_RECOVERY_READONLY = ("vbmeta", "vbmeta_system")
 # Bundled by default when present (gitignored, dumped from the device).
 DEFAULT_BUNDLE_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "a52sxq_stock", "bundle")
@@ -489,11 +491,6 @@ def apply_a52sxq_patches(
     ):
         for name in ("plat_property_contexts", "plat_file_contexts"):
             fsops.drop_lines(os.path.join(selinux_dir, name), "vendor.camera")
-        fsops.sub_lines(
-            os.path.join(selinux_dir, "plat_file_contexts"),
-            r"u:object_r:logcat_exec:s0",
-            r"u:object_r:logd_exec:s0",
-        )
     for part_dir, name in (
         (ctx.partition_dirs.get("system_ext"), "system_ext_property_contexts"),
         (ctx.partition_dirs.get("product"), "product_property_contexts"),
@@ -529,6 +526,7 @@ def apply_a52sxq_patches(
         oplus._ensure_zygote_and_mediaserver(ctx)
         oplus._ensure_llndk_camera_metadata(ctx)
         oplus._install_a52sxq_ims_and_nfc(ctx)
+        oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
         oplus._patch_a52sxq_usb_init(ctx)
         oplus._patch_a52sxq_carrier_config(ctx)
         xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=permissive)
@@ -558,6 +556,7 @@ def apply_a52sxq_patches(
         oplus._clean_stock_system_props(ctx)
         oplus._patch_nfc_crash(ctx)
         oplus._install_a52sxq_ims_and_nfc(ctx)
+        oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
         oplus._patch_a52sxq_ims_ext(ctx)
         oplus._install_a52sxq_face_unlock(ctx)
         oplus._install_a52sxq_vintf_manifest(ctx)
@@ -837,11 +836,10 @@ def _mkfs_erofs_workers_flag(help_text: str) -> str | None:
 
 
 def _find_mkfs_erofs() -> str:
-    """Prefers the locally built Android-capable mkfs.erofs (upstream
-    erofs-utils 1.8.10 + AOSP libcutils fs_config/canned_fs_config, built
-    under tools-local/erofs-build with libselinux support). The bundled
-    Darwin binaries (both x86_64 and arm64 forks) SIGSEGV on large trees;
-    Homebrew's mkfs.erofs lacks Android support entirely."""
+    """Prefers a local Darwin override if present, then the bundled native
+    arm64 Android-capable mkfs.erofs (upstream erofs-utils 1.8.10 + AOSP
+    libcutils fs_config/canned_fs_config + libselinux, multithreaded with the
+    macOS pthread mutex fix). Homebrew's mkfs.erofs lacks Android support."""
     import platform
 
     bundled = []
@@ -851,6 +849,12 @@ def _find_mkfs_erofs() -> str:
                 REPO_ROOT, "prebuilts", "bin", "Darwin", "local", "mkfs.erofs"
             )
         )
+        if platform.machine() == "arm64":
+            bundled.append(
+                os.path.join(
+                    REPO_ROOT, "prebuilts", "bin", "Darwin", "arm64", "mkfs.erofs"
+                )
+            )
         bundled.append(
             os.path.join(REPO_ROOT, "prebuilts", "bin", "Darwin", "x86_64", "mkfs.erofs")
         )
@@ -1098,17 +1102,6 @@ def _load_labels(path: str | None):
         return json.load(f)
 
 
-def _physical_write_failure(part: str) -> str:
-    if part in BUNDLE_RECOVERY_READONLY:
-        return (
-            f'ui_print "WARNING: {part} is write-protected in recovery and '
-            f'differs from the bundled image."\n'
-            f'    ui_print "Flash images/{part}.img (verification disabled) '
-            f'with Odin before booting."'
-        )
-    return f'abort "{part}.img write failed"'
-
-
 def _default_output_zip(
     display_id: str,
     date_str: str | None = None,
@@ -1184,7 +1177,9 @@ def render_update_binary(
     depends on that)."""
     bundle = bundle or {}
     logical = [p for p in BUNDLE_LOGICAL if p in bundle]
-    physical = [p for p in BUNDLE_PHYSICAL if p in bundle]
+    physical = [
+        p for p in BUNDLE_PHYSICAL if p in bundle and p not in BUNDLE_RECOVERY_READONLY
+    ]
     bundle_resize = "".join(
         f"""umount /{p} 2>/dev/null
 $LPTOOLS unmap {p} 2>/dev/null
@@ -1209,7 +1204,7 @@ CUR_SUM=$(head -c {bundle[p]} "$DEV" 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [ "$NEW_SUM" != "$CUR_SUM" ]; then
   ui_print "Flashing {p}..."
   if ! unzip -p "$ZIPFILE" images/{p}.img | dd of="$DEV" bs=4M conv=fsync 2>/dev/null; then
-    {_physical_write_failure(p)}
+    abort "{p}.img write failed"
   fi
 fi
 """

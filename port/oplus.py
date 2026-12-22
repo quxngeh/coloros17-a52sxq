@@ -9154,6 +9154,94 @@ def _patch_a52sxq_libui_fod_usage(ctx: PatchContext) -> bool:
     return True
 
 
+# (relative libimsmedia.so path, ((old bytes, new bytes), ...)).
+# ImsMediaAudioPlayer waits only 100 ms in Start() (0x05f5e100) and 300 ms in
+# restartAudioStream() (0x11e1a300) for AAudioStream_waitForStateChange, while
+# ImsMediaAudioSource uses 1000 ms (0x3b9aca00). During a Wi-Fi Calling call
+# answer, AudioFlinger's compress_voip HAL switch blocks for ~321 ms, so the
+# 100 ms wait returns AAUDIO_ERROR_TIMEOUT, deletes the decoder, and leaves
+# RX silent for the rest of the call. Raise both Player timeouts to 1000 ms.
+_IMSMEDIA_AAUDIO_TIMEOUT_PATCHES = (
+    (
+        os.path.join("lib64", "libimsmedia.so"),
+        (
+            (
+                bytes.fromhex("600640f903209c52e233009161008052a3bea072"),
+                bytes.fromhex("600640f903409952e2330091610080524373a772"),
+            ),
+            (
+                bytes.fromhex("600640f903609452e203009161008052233ca272"),
+                bytes.fromhex("600640f903409952e2330091610080524373a772"),
+            ),
+        ),
+    ),
+    (
+        os.path.join("lib", "libimsmedia.so"),
+        (
+            (
+                bytes.fromhex("4ef200116068c0f2f55103aacde90016032128f0d2ea"),
+                bytes.fromhex("4cf600216068c3f69a3103aacde90016032128f0d2ea"),
+            ),
+            (
+                bytes.fromhex("4af200316068c1f2e11103aacde90016032128f0d4e8"),
+                bytes.fromhex("4cf600216068c3f69a3103aacde90016032128f0d4e8"),
+            ),
+        ),
+    ),
+)
+
+
+def _patch_a52sxq_imsmedia_aaudio_timeout(ctx: PatchContext) -> bool:
+    """Raise ImsMediaAudioPlayer AAudio start timeouts to 1000 ms.
+
+    Fixes one-way Wi-Fi Calling audio (TX works, RX silent) caused by
+    AAUDIO_ERROR_TIMEOUT in ImsMediaAudioPlayer::Start() when the
+    compress_voip HAL device switch blocks AudioFlinger for ~321 ms.
+    """
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not system_ext:
+        return False
+
+    changed = False
+    found_any = False
+    for rel_path, patterns in _IMSMEDIA_AAUDIO_TIMEOUT_PATCHES:
+        path = os.path.join(system_ext, rel_path)
+        if not os.path.isfile(path):
+            continue
+        found_any = True
+        with open(path, "rb") as f:
+            data = f.read()
+        original = data
+        ok = True
+        for old, new in patterns:
+            if data.count(old) == 1:
+                data = data.replace(old, new, 1)
+            elif data.count(new) == 1:
+                continue
+            else:
+                ok = False
+                ctx.log(
+                    f"WARNING: unexpected {rel_path} AAudio timeout pattern; "
+                    "skipped IMS media timeout patch"
+                )
+                break
+        if ok and data != original:
+            tmp_path = path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+            os.replace(tmp_path, path)
+            ctx.log(
+                f"Patched {rel_path} AAudio player start timeouts to 1000 ms"
+            )
+            changed = True
+    if not found_any:
+        ctx.log(
+            "WARNING: libimsmedia.so missing in system_ext; "
+            "skipped IMS media timeout patch"
+        )
+    return changed
+
+
 def _patch_a52sxq_global_gms(ctx: PatchContext) -> None:
     my_product = ctx.partition_dirs.get("my_product")
     if not my_product:
