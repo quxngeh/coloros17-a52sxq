@@ -679,6 +679,10 @@ def _clean_hyperos_conflicts(ctx: PatchContext) -> None:
         if os.path.lexists(loc_rc):
             fsops.rmrf(loc_rc)
             ctx.log("Removed system_ext loc_sys_service.rc")
+        millet_rc = os.path.join(system_ext, "etc", "init", "init.milletmonitor.rc")
+        if os.path.lexists(millet_rc):
+            fsops.rmrf(millet_rc)
+            ctx.log("Removed system_ext init.milletmonitor.rc")
 
 
 def _apply_hyperos_device_props(ctx: PatchContext) -> None:

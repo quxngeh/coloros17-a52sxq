@@ -46,3 +46,8 @@ ro.miui.region=gb
 
 # MIUI launcher fix
 ro.miui.product.home=com.miui.home
+
+# Disable Xiaomi Millet/Greeze freezer (5.4 kernel has no millet netlink socket)
+persist.sys.powmillet.enable=false
+persist.sys.brightmillet.enable=false
+persist.sys.smartpower.intercept.enable=false

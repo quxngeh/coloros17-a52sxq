@@ -71,6 +71,7 @@ product/app/MIUIReporter
 product/app/MIUITouchAssistant
 product/app/MSA
 product/app/MetokNLP
+product/priv-app/MetokNLP
 product/app/MiBugReport
 product/app/MiDevAuthService
 product/app/MiGameService_8450
@@ -84,6 +85,7 @@ product/app/MIUISuperMarket_M2_M3
 product/app/MiAONService
 product/app/MiGameService_8550
 product/app/MipayService
+product/app/MITSMClient
 product/app/MIUIVideoPlayer
 product/app/cit
 product/app/Longcheer*
