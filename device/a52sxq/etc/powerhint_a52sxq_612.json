@@ -96,6 +96,7 @@
                 "1",
                 "0"
             ],
+            "DefaultIndex": 0,
             "ResetOnInit": true
         },
         {

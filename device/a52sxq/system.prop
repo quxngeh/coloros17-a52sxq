@@ -58,6 +58,9 @@ debug.sf.auto_latch_unsignaled=1
 dalvik.vm.systemservercompilerfilter=speed
 dalvik.vm.dex2oat-threads=6
 dalvik.vm.usap_pool_enabled=true
+# Override 16 GB donor madvise window (100 MB odex+vdex) for 6 GB a52sxq RAM
+dalvik.vm.madvise.odexfile.size=16777216
+dalvik.vm.madvise.vdexfile.size=16777216
 
 # Enable Android AIDL Fingerprint HAL (Samsung ET713 optical UDFPS on a52sxq)
 vendor.fingerprint.aidl.support=1

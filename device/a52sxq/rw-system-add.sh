@@ -74,6 +74,42 @@ for f in \
     fi
 done
 
+# Fix ColorOS APM::VolumeCurve missing DEVICE_CATEGORY_A2DP (category 5) /
+# DEVICE_CATEGORY_USB_HEADSET (category 6) on Samsung vendor audio_policy_volumes.xml
+vol_xml="/vendor/etc/audio_policy_volumes.xml"
+if [ -f "$vol_xml" ] && ! grep -q "DEVICE_CATEGORY_A2DP" "$vol_xml"; then
+    # shellcheck disable=SC2010
+    ctxt="$(ls -lZ "$vol_xml" | grep -oE 'u:object_r:[^:]*:s0')"
+    vol_out="/mnt/phh/_vendor_etc_audio_policy_volumes.xml"
+    awk '
+    !in_blk && /<volume[ \t]/ && /deviceCategory="DEVICE_CATEGORY_HEADSET"/ {
+        blk = $0
+        if (/\/>[ \t\r]*$/) {
+            print blk
+            s = blk; gsub(/deviceCategory="DEVICE_CATEGORY_HEADSET"/, "deviceCategory=\"DEVICE_CATEGORY_A2DP\"", s); print s
+            s = blk; gsub(/deviceCategory="DEVICE_CATEGORY_HEADSET"/, "deviceCategory=\"DEVICE_CATEGORY_USB_HEADSET\"", s); print s
+        } else {
+            in_blk = 1
+        }
+        next
+    }
+    in_blk {
+        blk = blk "\n" $0
+        if (/\/>[ \t\r]*$/ || /<\/volume>/) {
+            print blk
+            s = blk; gsub(/deviceCategory="DEVICE_CATEGORY_HEADSET"/, "deviceCategory=\"DEVICE_CATEGORY_A2DP\"", s); print s
+            s = blk; gsub(/deviceCategory="DEVICE_CATEGORY_HEADSET"/, "deviceCategory=\"DEVICE_CATEGORY_USB_HEADSET\"", s); print s
+            in_blk = 0
+        }
+        next
+    }
+    { print }
+    ' "$vol_xml" > "$vol_out"
+    chmod 0644 "$vol_out"
+    chcon "$ctxt" "$vol_out"
+    mount -o bind "$vol_out" "$vol_xml"
+fi
+
 frp_node="$(getprop ro.frp.pst)"
 chown -h system.system $frp_node
 chmod 0660 $frp_node

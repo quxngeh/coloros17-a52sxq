@@ -543,6 +543,36 @@ def _apply_a52sxq_device_info(ctx: PatchContext) -> None:
         for key, value in market_specs.items():
             _set_prop_clean(path, key, value)
 
+    my_stock_dir = ctx.partition_dirs.get("my_stock")
+    if my_stock_dir:
+        mydevices_perm_xml = os.path.join(
+            my_stock_dir,
+            "etc",
+            "permissions",
+            "privapp-permissions-oplus-product.xml",
+        )
+        if os.path.isfile(mydevices_perm_xml):
+            with open(mydevices_perm_xml, "r", encoding="utf-8", newline="") as f:
+                perm_text = f.read()
+            pkg_tag = '<privapp-permissions package="com.heytap.mydevices">'
+            assistant_perm = '<permission name="com.oplus.permission.safe.ASSISTANT"/>'
+            pkg_idx = perm_text.find(pkg_tag)
+            if pkg_idx != -1:
+                close_idx = perm_text.find("</privapp-permissions>", pkg_idx)
+                if close_idx != -1 and assistant_perm not in perm_text[pkg_idx:close_idx]:
+                    newline = "\r\n" if "\r\n" in perm_text else "\n"
+                    insert_str = f"\t\t{assistant_perm}{newline}\t"
+                    perm_text = (
+                        perm_text[:close_idx].rstrip("\t")
+                        + insert_str
+                        + perm_text[close_idx:]
+                    )
+                    with open(mydevices_perm_xml, "w", encoding="utf-8", newline="") as f:
+                        f.write(perm_text)
+                    ctx.log(
+                        "privapp-permissions: granted ASSISTANT to com.heytap.mydevices"
+                    )
+
     my_product_dir = ctx.partition_dirs.get("my_product")
     if my_product_dir:
         features_xml = os.path.join(
@@ -841,10 +871,19 @@ def _clean_stock_system_props(ctx: PatchContext) -> None:
         bad_stock_lines = (
             r"^persist\.sys\.force_sw_gles=1$",
             r"^dalvik\.vm\.heapsize=36m$",
+            r"^dalvik\.vm\.extra-opts=",
+            r"^dalvik\.vm\.madvise\.(?:odexfile|vdexfile)\.size=104857600$",
             r"^ro\.sf\.lcd_density=560$",
         )
         for pat in bad_stock_lines:
             fsops.drop_lines(system_prop.path, pat)
+
+    my_stock_prop = _partition_build_prop(ctx, "my_stock")
+    if my_stock_prop and os.path.isfile(my_stock_prop):
+        fsops.drop_lines(
+            my_stock_prop,
+            r"^dalvik\.vm\.madvise\.(?:odexfile|vdexfile)\.size=104857600$",
+        )
 
     # traced crashloops on vsock://-1:2010 (no vsock on this kernel).
     product_prop = ctx.partition_prop("product")
@@ -9042,6 +9081,35 @@ def _patch_a52sxq_selinux_enforcing(
             with open(seapp_path, "w", errors="surrogateescape") as f:
                 f.write(text)
             ctx.log("system_ext_seapp_contexts: com.android.imsstack -> radio domain")
+
+    # 3c. Allow appdomain to read read-only device metadata props such as
+    #     ro.vendor.oplus.regionmark / market.name / operator and ro.odm.prev.product.*
+    #     via the existing vendor_system_prop appdomain read allow rule instead of
+    #     falling back to vendor_default_prop.
+    prop_ctx_path = os.path.join(
+        system_ext, "etc", "selinux", "system_ext_property_contexts"
+    )
+    prop_ctx_entries = (
+        ("ro.vendor.oplus. ", "ro.vendor.oplus.        u:object_r:vendor_system_prop:s0\n"),
+        ("ro.odm.prev.product. ", "ro.odm.prev.product.   u:object_r:vendor_system_prop:s0\n"),
+    )
+    if os.path.isfile(prop_ctx_path):
+        with open(prop_ctx_path, "r", errors="surrogateescape") as f:
+            text = f.read()
+        added_props = []
+        for prefix, prop_line in prop_ctx_entries:
+            if prefix in text:
+                continue
+            if not text.endswith("\n"):
+                text += "\n"
+            text += prop_line
+            added_props.append(prefix.strip())
+        if added_props:
+            with open(prop_ctx_path, "w", errors="surrogateescape") as f:
+                f.write(text)
+            ctx.log(
+                f"system_ext_property_contexts: added {', '.join(added_props)}"
+            )
 
     # 4. CIL rules in system_ext sepolicy (both release and debug variants).
     boot_avcs = ""

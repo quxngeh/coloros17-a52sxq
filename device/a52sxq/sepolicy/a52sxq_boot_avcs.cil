@@ -947,3 +947,21 @@
 (allow system_app build_bootimage_prop (file (read)))
 (allow mediaserver audio_config_prop (file (read)))
 (allow mmlistservice appdomain (dir (search)))
+
+; ---- 2026-12-22 enforcing boot capture #3 (snapshot 17:24) ----
+(allow mediaswcodec vendor_default_prop (file (getattr map open read)))
+(allow audioserver opluscamera_app (file (getattr open read)))
+(allow hal_audio_default system_app (fifo_file (write)))
+(allow init vendor_sys_qti_display (process (transition)))
+(allow vendor_pd_mapper kmsg_device (chr_file (open write)))
+(allow isolated_compute_app oplus_vrr_service (service_manager (find)))
+(allow isolated_compute_app vendor_system_prop (file (getattr map open read)))
+(allow bluetooth vendor_system_prop (file (getattr map open read)))
+(allow system_server priv_app (process (setsched)))
+(allow a52sxq_init app_data_file (dir (getattr relabelfrom search)))
+(allow a52sxq_init app_data_file (file (getattr relabelfrom)))
+(allow a52sxq_init radio_data_file (dir (getattr relabelto)))
+(allow a52sxq_init radio_data_file (file (getattr relabelto)))
+; Unshipped QTI qconfig HAL and SurfaceFlinger proc lookups (audit-only noise).
+(dontaudit system_app vendor_hal_qconfig_hwservice (hwservice_manager (find)))
+(dontaudit surfaceflinger priv_app (dir (search)))

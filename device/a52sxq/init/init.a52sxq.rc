@@ -34,6 +34,7 @@ on post-fs-data && property:ro.product.vendor.device=a52sxq
     setprop debug.sf.auto_latch_unsignaled 1
     setprop persist.renderengine.window_blur_kawase2_preallocate_buffers 1
     setprop debug.sf.unidraw.bg_cache_update_ms 32
+    setprop debug.sf.oplus_display_trace.enable 0
     # Kill donor UltraHDR/EDR UI dimming even with stale /data persistent props.
     setprop persist.sys.feature.uhdr.support false
     setprop persist.sys.feature.support.edrlistener false
