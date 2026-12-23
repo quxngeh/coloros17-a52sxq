@@ -51,3 +51,6 @@ ro.miui.product.home=com.miui.home
 persist.sys.powmillet.enable=false
 persist.sys.brightmillet.enable=false
 persist.sys.smartpower.intercept.enable=false
+
+# Optical FOD sensor vendor marker (checked by FingerprintServiceStubImpl.isFpHardwareDetected)
+persist.vendor.sys.fp.vendor=egistec

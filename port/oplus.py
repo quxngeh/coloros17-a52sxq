@@ -344,8 +344,14 @@ _A52SXQ_BPF_HEXPATCHES = {
             # Override parsed uname kver to 0x050a00ef (5.10.239) so netbpfload
             # loads the 5.8/5.10 BPF maps & progs backported in a52sxq's 5.4.302 kernel.
             (
-                "081d08530841092ba2280054e90b40b90801092b62280054",
-                "081d08530841092ba2280054e81d805248a1a0721f2003d5",
+                (
+                    "081d08530841092ba2280054e90b40b90801092b62280054",
+                    "081d08530841092ba2280054e81d805248a1a0721f2003d5",
+                ),
+                (
+                    "081d08530841092b62280054e90b40b90801092b22280054",
+                    "081d08530841092b62280054e81d805248a1a0721f2003d5",
+                ),
             ),
         ),
         None,
@@ -1942,16 +1948,28 @@ def _install_a52sxq_face_unlock(
                             f.write(patched)
 
     whitelist = os.path.join(face_root, "privapp_whitelist_co.aospa.sense.xml")
+    whitelist_dst = os.path.join(
+        system_ext,
+        "etc",
+        "permissions",
+        "privapp_whitelist_co.aospa.sense.xml",
+    )
     if os.path.isfile(whitelist):
-        stage(
-            whitelist,
-            os.path.join(
-                system_ext,
-                "etc",
-                "permissions",
-                "privapp_whitelist_co.aospa.sense.xml",
-            ),
-        )
+        stage(whitelist, whitelist_dst)
+    else:
+        os.makedirs(os.path.dirname(whitelist_dst), exist_ok=True)
+        with open(whitelist_dst, "w") as f:
+            f.write(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                "<permissions>\n"
+                '    <privapp-permissions package="co.aospa.sense">\n'
+                '        <permission name="android.permission.SYSTEM_CAMERA" />\n'
+                '        <permission name="android.permission.WRITE_SECURE_SETTINGS" />\n'
+                '        <permission name="android.permission.USE_BIOMETRIC_INTERNAL" />\n'
+                "    </privapp-permissions>\n"
+                "</permissions>\n"
+            )
+        os.chmod(whitelist_dst, 0o644)
 
     hiddenapi = os.path.join(
         face_root, "hiddenapi-whitelist-co.aospa.sense.xml"

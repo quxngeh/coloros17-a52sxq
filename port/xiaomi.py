@@ -160,6 +160,11 @@ def _ensure_device_features_xml(ctx: PatchContext) -> None:
         b'<integer name="defaultFps">120</integer>',
         1,
     )
+    data = data.replace(
+        b'<bool name="support_tee_face_unlock">true</bool>',
+        b'<bool name="support_tee_face_unlock">false</bool>',
+        1,
+    )
     with open(target, "wb") as stream:
         stream.write(data)
     os.chmod(target, 0o644)
@@ -381,6 +386,133 @@ def _edit_hysteresis(out_dir: str) -> bool:
     return True
 
 
+def _edit_hyperos_miui_services(out_dir: str) -> bool:
+    """Stubs Xiaomi thermal_message sysfs reads that throw FileNotFoundException
+    thousands of times on Samsung 5.4 kernels (no /sys/class/thermal/thermal_message)."""
+    changed = False
+    thermal = oplus._find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "miui",
+            "server",
+            "mirim",
+            "scenario",
+            "customscenario",
+            "resourceredline",
+            "ThermalResourceMonitor.smali",
+        ),
+    )
+    if thermal:
+        with open(thermal, "r") as f:
+            text = f.read()
+        pattern = re.compile(
+            r"(\.method private readTemperature\(\)I\n)(.*?)(^\.end method)",
+            re.M | re.S,
+        )
+        new_text, count = pattern.subn(
+            r"\1    .locals 1\n    const/16 v0, 0x7530\n    return v0\n\3",
+            text,
+            count=1,
+        )
+        if count:
+            with open(thermal, "w") as f:
+                f.write(new_text)
+            changed = True
+
+    art = oplus._find_smali(
+        out_dir,
+        os.path.join(
+            "com", "android", "server", "art", "policy", "dexopt", "ArtDexoptUtils.smali"
+        ),
+    )
+    if art:
+        with open(art, "r") as f:
+            text = f.read()
+        pattern = re.compile(
+            r"(\.method public static getCurrentTemperature\(\)D\n)(.*?)(^\.end method)",
+            re.M | re.S,
+        )
+        new_text, count = pattern.subn(
+            r"\1    .locals 2\n    const-wide/16 v0, 0x0\n    return-wide v0\n\3",
+            text,
+            count=1,
+        )
+        if count:
+            with open(art, "w") as f:
+                f.write(new_text)
+            changed = True
+    return changed
+
+
+def _edit_hyperos_qti_ims_ext(out_dir: str) -> bool:
+    """Stops QtiImsExtConnector from retrying bindService every 500ms after
+    org.codeaurora.ims is debloated in favor of com.android.imsstack."""
+    conn = oplus._find_smali(
+        out_dir,
+        os.path.join("org", "codeaurora", "ims", "QtiImsExtConnector.smali"),
+    )
+    if not conn:
+        return False
+    with open(conn, "r") as f:
+        text = f.read()
+    target = (
+        "    if-nez v1, :cond_0\n\n"
+        "    .line 119\n"
+        "    iget-object v1, p0, Lorg/codeaurora/ims/QtiImsExtConnector;->mConnectionRetryHandler:Landroid/os/Handler;\n\n"
+        "    const-wide/16 v4, 0x1f4\n\n"
+        "    invoke-virtual {v1, v3, v4, v5}, Landroid/os/Handler;->sendEmptyMessageDelayed(IJ)Z\n"
+    )
+    if target not in text:
+        return False
+    new_text = text.replace(
+        target,
+        "    if-nez v1, :cond_0\n    return-void\n",
+        1,
+    )
+    with open(conn, "w") as f:
+        f.write(new_text)
+    return True
+
+
+def _edit_hyperos_fiveg_nsa(out_dir: str) -> bool:
+    """Lets Qualcomm devices (a52sxq) fall through to ServiceState.getNrState()
+    in MiuiMobileIconInteractorImpl$fiveGConnected$3 so NSA 5G displays 5G
+    instead of 4G+ when QTI ExtTelephonyManager returns mNrIconType=-1."""
+    target_path = oplus._find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "android",
+            "systemui",
+            "statusbar",
+            "pipeline",
+            "mobile",
+            "domain",
+            "interactor",
+            "MiuiMobileIconInteractorImpl$fiveGConnected$3.smali",
+        ),
+    )
+    if not target_path:
+        return False
+    with open(target_path, "r") as f:
+        text = f.read()
+    gate_re = re.compile(
+        r"    sget-boolean v9, Lcom/miui/utils/configs/MiuiConfigs;->IS_MEDIATEK:Z\n+"
+        r"    if-nez v9, :cond_c\n+"
+        r"    sget-boolean v9, Lcom/miui/utils/configs/MiuiConfigs;->IS_XRING:Z\n+"
+        r"    if-nez v9, :cond_c\n+"
+        r"    goto :goto_7\n+",
+        re.M,
+    )
+    new_text, count = gate_re.subn("", text, count=1)
+    if not count:
+        return False
+    with open(target_path, "w") as f:
+        f.write(new_text)
+    return True
+
+
 def patch_frameworks(ctx: PatchContext) -> None:
     if ctx.rom_type not in ("miui", "hyperos"):
         return
@@ -399,17 +531,48 @@ def patch_frameworks(ctx: PatchContext) -> None:
 
     framework_dir = os.path.join(ctx.system_root(), "framework")
     services_jar = os.path.join(framework_dir, "services.jar")
-    if not os.path.isfile(services_jar):
-        return
+    if os.path.isfile(services_jar):
 
-    def edit_services(out_dir: str) -> bool:
-        changed = oplus._patch_signature_permission_allowlist(out_dir)
-        return oplus._patch_shared_uid_allowlist(out_dir) or changed
+        def edit_services(out_dir: str) -> bool:
+            changed = oplus._patch_signature_permission_allowlist(out_dir)
+            changed = oplus._patch_shared_uid_allowlist(out_dir) or changed
+            return oplus._patch_a52sxq_face_sense(out_dir) or changed
 
-    if edit_framework(services_jar, edit_services, no_debug_info=True):
-        oplus._remove_stale_profiles(services_jar)
-        fsops.rmrf(os.path.join(framework_dir, "oat", "arm64", "services.*"))
-        fsops.rmrf(os.path.join(framework_dir, "services.jar.fsv_meta"))
+        if edit_framework(services_jar, edit_services, no_debug_info=True):
+            oplus._remove_stale_profiles(services_jar)
+            fsops.rmrf(os.path.join(framework_dir, "oat", "arm64", "services.*"))
+            fsops.rmrf(os.path.join(framework_dir, "services.jar.fsv_meta"))
+
+    if system_ext:
+        miui_services = os.path.join(
+            system_ext, "framework", "miui-services.jar"
+        )
+        if os.path.isfile(miui_services) and edit_framework(
+            miui_services, _edit_hyperos_miui_services, no_debug_info=True
+        ):
+            ctx.log("Stubbed ThermalResourceMonitor + ArtDexoptUtils thermal_message reads")
+            fsops.rmrf(os.path.join(system_ext, "framework", "oat", "arm64", "miui-services.*"))
+            fsops.rmrf(os.path.join(system_ext, "framework", "miui-services.jar.fsv_meta"))
+
+        sysui_apk = os.path.join(
+            system_ext, "priv-app", "MiuiSystemUI", "MiuiSystemUI.apk"
+        )
+        if os.path.isfile(sysui_apk) and edit_framework(
+            sysui_apk, _edit_hyperos_fiveg_nsa, no_debug_info=True, no_res=True
+        ):
+            ctx.log("Patched MiuiSystemUI 5G NSA ServiceState.getNrState() fallback")
+            fsops.rmrf(os.path.join(system_ext, "priv-app", "MiuiSystemUI", "oat"))
+            fsops.rmrf(os.path.join(system_ext, "priv-app", "MiuiSystemUI", "MiuiSystemUI.apk.fsv_meta"))
+
+    product = ctx.partition_dirs.get("product")
+    if product:
+        ims_ext = os.path.join(product, "framework", "ims-ext-common.jar")
+        if os.path.isfile(ims_ext) and edit_framework(
+            ims_ext, _edit_hyperos_qti_ims_ext, no_debug_info=True
+        ):
+            ctx.log("Disabled QtiImsExtConnector 500ms retry loop in ims-ext-common.jar")
+            fsops.rmrf(os.path.join(product, "framework", "oat", "arm64", "ims-ext-common.*"))
+            fsops.rmrf(os.path.join(product, "framework", "ims-ext-common.jar.fsv_meta"))
 
 
 _ZYGOTE_OLD_SYSTEM_EXT_JAR = b"/system_ext/framework/\x00"
@@ -558,7 +721,11 @@ def _patch_zygote_system_ext_allowlist(ctx: PatchContext) -> None:
 
 
 def _copy_hyperos_assets(
-    assets_dir: str, system_ext: str | None, log, product: str | None = None
+    assets_dir: str,
+    system_ext: str | None,
+    log,
+    product: str | None = None,
+    permissive: bool = False,
 ) -> None:
     for partition, target_root in (
         ("system_ext", system_ext),
@@ -582,6 +749,8 @@ def _copy_hyperos_assets(
                 source = os.path.join(dirpath, filename)
                 target = os.path.join(target_dir, filename)
                 fsops.copy_file(source, target)
+                if permissive and rel_dir.endswith(os.path.join("etc", "init")) and filename.endswith(".rc"):
+                    fsops.sub_lines(target, r"u:r:a52sxq_init:s0", r"u:r:su:s0")
                 os.chmod(target, 0o644)
                 copied += 1
         if copied:
@@ -698,6 +867,9 @@ def _apply_hyperos_device_props(ctx: PatchContext) -> None:
         "persist.vendor.fingerprint.optical.iconlocation=263",
         "persist.vendor.fingerprint.optical.iconsize=238",
         "ro.vendor.fingerprint.sensor_location=540|2137|119",
+        "ro.hardware.fp.fod=true",
+        "persist.vendor.sys.fp.fod.location.X_Y=421,2018",
+        "persist.vendor.sys.fp.fod.size.width_height=238,238",
     ]
     count = _set_props_dedup(os.path.join(ctx.system_root(), "build.prop"), lines)
     ctx.log(f"Applied {count} HyperOS a52sxq device properties")
@@ -874,6 +1046,182 @@ def patch_selinux_enforcing(
         ctx.log(f"{name}: wrote filtered a52sxq enforcing rules")
 
 
+def _strip_unresolved_product_cil_types(
+    ctx: PatchContext, stock_root: str | None = None
+) -> None:
+    """Strips types referenced in product_sepolicy.cil typeattributeset lines
+    that are missing from plat + system_ext + product + vendor CIL (e.g.
+    Xiaomi EEA HyperOS 4's midfs/samba/mi_dma_dio_device/mnt_dfs_file, which
+    only live in Xiaomi's vendor_sepolicy.cil). Runs in both enforcing and
+    permissive builds because secilc compiles CIL at boot either way."""
+    product = ctx.partition_dirs.get("product")
+    if not product:
+        return
+    prod_cil = os.path.join(product, "etc", "selinux", "product_sepolicy.cil")
+    if not os.path.isfile(prod_cil):
+        return
+
+    if stock_root is None:
+        stock_root = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "a52sxq_stock",
+        )
+    cil_files = [
+        os.path.join(ctx.system_root(), "etc", "selinux", "plat_sepolicy.cil"),
+        os.path.join(
+            ctx.partition_dirs.get("system_ext") or "",
+            "etc",
+            "selinux",
+            "system_ext_sepolicy.cil",
+        ),
+        prod_cil,
+        os.path.join(
+            stock_root, "vendor", "etc", "selinux", "vendor_sepolicy.cil"
+        ),
+        os.path.join(
+            stock_root, "odm", "etc", "selinux", "odm_sepolicy.cil"
+        ),
+    ]
+    defined: set[str] = set()
+    decl_re = re.compile(
+        r"\((?:type|typeattribute|typealias|expandtypeattribute)\s+([^\s\)]+)"
+    )
+    for cf in cil_files:
+        if not cf or not os.path.isfile(cf):
+            continue
+        with open(cf, "r", errors="surrogateescape") as f:
+            for m in decl_re.finditer(f.read()):
+                defined.add(m.group(1))
+
+    with open(prod_cil, "r", errors="surrogateescape") as f:
+        lines = f.readlines()
+
+    attr_re = re.compile(r"^(\(typeattributeset\s+\S+\s+\()([^)]*)(\)\s*\))$")
+    missing: set[str] = set()
+    for line in lines:
+        m = attr_re.match(line.strip())
+        if m:
+            for tok in m.group(2).split():
+                if tok not in defined:
+                    missing.add(tok)
+
+    if not missing:
+        return
+
+    out: list[str] = []
+    dropped = 0
+    word_re = re.compile(r"[A-Za-z0-9_.-]+")
+    for line in lines:
+        s = line.strip()
+        m = attr_re.match(s)
+        if m:
+            toks = [t for t in m.group(2).split() if t not in missing]
+            out.append(m.group(1) + " ".join(toks) + m.group(3) + "\n")
+            continue
+        if set(word_re.findall(s)) & missing:
+            dropped += 1
+            continue
+        out.append(line)
+
+    with open(prod_cil, "w", errors="surrogateescape") as f:
+        f.writelines(out)
+    ctx.log(
+        f"product_sepolicy.cil: stripped {len(missing)} unresolved vendor types "
+        f"({', '.join(sorted(missing))}); dropped {dropped} rule lines"
+    )
+
+
+def _unlock_cn_gms_and_install_saved_apps(ctx: PatchContext) -> None:
+    """Strips CN GMS restriction features (fei-ke/unlock-cn-gms method) and
+    bundles saved EEA Google apps (Play Store, Gboard, Chrome, Trichrome)
+    from saved_google_apps/ into product/ when present."""
+    # 1. Strip cn.google.services / services_updater feature restrictions
+    restricted_tokens = (
+        'name="cn.google.services"',
+        'name="com.google.android.feature.services_updater"',
+    )
+    scan_dirs = []
+    system_root = ctx.system_root()
+    if system_root:
+        scan_dirs.append(os.path.join(system_root, "etc", "permissions"))
+        scan_dirs.append(os.path.join(system_root, "etc", "sysconfig"))
+    for part in ("system_ext", "product"):
+        pdir = ctx.partition_dirs.get(part)
+        if pdir:
+            scan_dirs.append(os.path.join(pdir, "etc", "permissions"))
+            scan_dirs.append(os.path.join(pdir, "etc", "sysconfig"))
+
+    stripped_files = 0
+    for sdir in scan_dirs:
+        if not os.path.isdir(sdir):
+            continue
+        for fname in sorted(os.listdir(sdir)):
+            if not fname.endswith(".xml"):
+                continue
+            fpath = os.path.join(sdir, fname)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                with open(fpath, "r", errors="surrogateescape") as f:
+                    lines = f.readlines()
+            except OSError:
+                continue
+            kept = [
+                line
+                for line in lines
+                if not any(tok in line for tok in restricted_tokens)
+            ]
+            if len(kept) != len(lines):
+                with open(fpath, "w", errors="surrogateescape") as f:
+                    f.writelines(kept)
+                stripped_files += 1
+                ctx.log(
+                    f"CN GMS unlock: stripped restriction from {fname}"
+                )
+    if not stripped_files:
+        ctx.log("CN GMS unlock: no cn.google.services XML lines found")
+
+    # 2. Bundle saved Google apps from saved_google_apps/ (local, untracked)
+    product = ctx.partition_dirs.get("product")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    saved_root = os.path.join(repo_root, "saved_google_apps")
+    if not product or not os.path.isdir(saved_root):
+        return
+
+    # Remove Xiaomi CN's com.android.vending stub so Phonesky isn't shadowed.
+    stub_vending = os.path.join(product, "priv-app", "GooglePlayServicesUpdater")
+    if os.path.exists(stub_vending):
+        shutil.rmtree(stub_vending)
+        ctx.log("Removed CN GooglePlayServicesUpdater stub in favor of Phonesky")
+
+    mapping = (
+        ("Phonesky", os.path.join("priv-app", "Phonesky")),
+        ("LatinImeGoogle", os.path.join("app", "LatinImeGoogle")),
+        ("Chrome64", os.path.join("app", "Chrome64")),
+        ("TrichromeLibrary64", os.path.join("app", "TrichromeLibrary64")),
+    )
+    installed = []
+    for src_name, rel_dst in mapping:
+        src_dir = os.path.join(saved_root, src_name)
+        if not os.path.isdir(src_dir):
+            continue
+        dst_dir = os.path.join(product, rel_dst)
+        if os.path.exists(dst_dir):
+            shutil.rmtree(dst_dir)
+        shutil.copytree(src_dir, dst_dir, symlinks=True)
+        for root, dirs, files in os.walk(dst_dir):
+            os.chmod(root, 0o755)
+            for d in dirs:
+                os.chmod(os.path.join(root, d), 0o755)
+            for fn in files:
+                p = os.path.join(root, fn)
+                if not os.path.islink(p):
+                    os.chmod(p, 0o644)
+        installed.append(src_name)
+    if installed:
+        ctx.log(f"Bundled saved Google apps into product/: {', '.join(installed)}")
+
+
 def apply_hyperos_a52sxq_patches(
     ctx: PatchContext,
     *,
@@ -888,8 +1236,11 @@ def apply_hyperos_a52sxq_patches(
         system_ext,
         ctx.log,
         product=ctx.partition_dirs.get("product"),
+        permissive=permissive,
     )
     _clean_hyperos_conflicts(ctx)
     _apply_hyperos_device_props(ctx)
+    _unlock_cn_gms_and_install_saved_apps(ctx)
+    _strip_unresolved_product_cil_types(ctx, stock_root=stock_root)
     if not permissive:
         patch_selinux_enforcing(ctx, stock_root=stock_root)

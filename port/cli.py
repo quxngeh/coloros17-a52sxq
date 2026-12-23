@@ -32,7 +32,7 @@ RESERVED_VENDOR_ODM_BYTES = 1_300_000_000
 MAX_SYSTEM_PRODUCT_BYTES = SUPER_SIZE - RESERVED_VENDOR_ODM_BYTES
 # Optional --bundle images for a standalone zip, flashed byte-for-byte (never
 # patched). Logical ones live in super next to system/product.
-ZIP_DEFLATE_LEVEL = 6
+ZIP_DEFLATE_LEVEL = 1
 
 BUNDLE_LOGICAL = ("vendor", "odm")
 BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
@@ -527,6 +527,9 @@ def apply_a52sxq_patches(
         oplus._ensure_llndk_camera_metadata(ctx)
         oplus._install_a52sxq_ims_and_nfc(ctx)
         oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
+        oplus._install_a52sxq_face_unlock(ctx)
+        oplus._install_a52sxq_dolby_c2(ctx)
+        oplus._install_a52sxq_dolby(ctx)
         oplus._patch_a52sxq_usb_init(ctx)
         oplus._patch_a52sxq_carrier_config(ctx)
         xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=permissive)
@@ -978,7 +981,7 @@ def build_partition_images(
     # product.img — ext4, mounted at /product.
     t_prod = time.monotonic()
     log("Building product.img (ext4)")
-    product_size = _dir_size(stage_product) + 64 * 1024 * 1024
+    product_size = _dir_size(stage_product) + 192 * 1024 * 1024
     product_size = _round_up(product_size, 4096)
     rc = build_system_image(
         stage_product,
@@ -1163,6 +1166,7 @@ def render_update_binary(
     rom_type: str = "coloros",
     hyperos_version: str = "",
     donor_model: str = "",
+    dd_part: str = "system",
 ) -> str:
     """Renders the POSIX sh TWRP update-binary. Independently testable.
 
@@ -1297,11 +1301,17 @@ PROD_DEV=/dev/block/mapper/product
 unzip -l "$ZIPFILE" images/system.img >/dev/null 2>&1 || abort "images/system.img missing from zip"
 unzip -l "$ZIPFILE" images/product.img >/dev/null 2>&1 || abort "images/product.img missing from zip"
 
-# system.img is > 4 GiB: TWRP's toybox unzip cannot stream ZIP64 entries,
-# so the payload is dd'd straight out of the zip at its 4096-aligned offset.
-ui_print "Flashing system..."
-set_progress 0.2
-dd if="$ZIPFILE" of="$SYS_DEV" bs=4096 skip="$SYS_OFFSET_4K" count="$SYS_SIZE_4K" conv=fsync 2>/dev/null || abort "system.img write failed"
+# The larger image (> 4 GiB) is stored uncompressed at a 4096-aligned offset
+# because TWRP's toybox unzip cannot stream ZIP64 entries cleanly.
+if [ "{dd_part}" = "product" ]; then
+  ui_print "Flashing system..."
+  set_progress 0.2
+  unzip -p "$ZIPFILE" images/system.img | dd of="$SYS_DEV" bs=4M conv=fsync 2>/dev/null || abort "system.img write failed"
+else
+  ui_print "Flashing system..."
+  set_progress 0.2
+  dd if="$ZIPFILE" of="$SYS_DEV" bs=4096 skip="$SYS_OFFSET_4K" count="$SYS_SIZE_4K" conv=fsync 2>/dev/null || abort "system.img write failed"
+fi
 
 if [ "$SYSTEM_FS" = "erofs" ]; then
   SYSMAGIC=$(dd if="$SYS_DEV" bs=1 skip=1024 count=4 2>/dev/null | od -An -tx1 | tr -d ' ')
@@ -1311,9 +1321,15 @@ else
   [ "$SYSMAGIC" = "53ef" ] || abort "system.img verification failed (ext4 magic=$SYSMAGIC)"
 fi
 
-ui_print "Flashing product..."
-set_progress 0.7
-unzip -p "$ZIPFILE" images/product.img | dd of="$PROD_DEV" bs=4M conv=fsync 2>/dev/null || abort "product.img write failed"
+if [ "{dd_part}" = "product" ]; then
+  ui_print "Flashing product..."
+  set_progress 0.7
+  dd if="$ZIPFILE" of="$PROD_DEV" bs=4096 skip="$SYS_OFFSET_4K" count="$SYS_SIZE_4K" conv=fsync 2>/dev/null || abort "product.img write failed"
+else
+  ui_print "Flashing product..."
+  set_progress 0.7
+  unzip -p "$ZIPFILE" images/product.img | dd of="$PROD_DEV" bs=4M conv=fsync 2>/dev/null || abort "product.img write failed"
+fi
 
 PRODMAGIC=$(dd if="$PROD_DEV" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' ')
 [ "$PRODMAGIC" = "53ef" ] || abort "product.img verification failed (ext4 magic=$PRODMAGIC)"
@@ -1494,8 +1510,18 @@ def build_twrp_zip(
     name_pad = "META-INF/a52sxq_pad"
     name_system = "images/system.img"
 
+    # Place whichever image is larger (> 4 GiB on ColorOS=system, HyperOS=product)
+    # as an uncompressed 4K-aligned tail entry for direct dd in TWRP.
+    dd_part = "product" if product_size > system_size else "system"
+    if dd_part == "product":
+        name_stream, stream_img = name_system, system_img
+        name_dd, dd_img, dd_size = name_product, product_img, product_size
+    else:
+        name_stream, stream_img = name_product, product_img
+        name_dd, dd_img, dd_size = name_system, system_img, system_size
+
     os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
-    log(f"Packaging {output_zip}")
+    log(f"Packaging {output_zip} ({dd_part}.img stored 4K-aligned for dd)")
     zlevel = ZIP_DEFLATE_LEVEL
     with zipfile.ZipFile(
         output_zip, "w", allowZip64=True, compresslevel=zlevel
@@ -1504,8 +1530,13 @@ def build_twrp_zip(
             name_updater, updater_script, compress_type=zipfile.ZIP_STORED
         )
         z.writestr(name_info, build_info, compress_type=zipfile.ZIP_STORED)
+        stream_ctype = (
+            zipfile.ZIP_STORED
+            if (name_stream == name_system and system_fs == "erofs")
+            else zipfile.ZIP_DEFLATED
+        )
         z.write(
-            product_img, name_product, compress_type=zipfile.ZIP_DEFLATED
+            stream_img, name_stream, compress_type=stream_ctype
         )
         for part, path in bundle_imgs.items():
             z.write(
@@ -1515,7 +1546,7 @@ def build_twrp_zip(
 
         # Measured position: the next local header starts here. update-binary
         # (which embeds the real offset) and the alignment pad still precede
-        # system.img, so reserve their worst-case headers + known lengths.
+        # the dd image, so reserve their worst-case headers + known lengths.
         pos = z.fp.tell()
         binary_len = len(
             render_update_binary(
@@ -1525,46 +1556,48 @@ def build_twrp_zip(
                 rom_type=(extra_info or {}).get("rom_type", "coloros"),
                 hyperos_version=(extra_info or {}).get("hyperos_version", ""),
                 donor_model=(extra_info or {}).get("donor_model", ""),
+                dd_part=dd_part,
             )
         )
-        sys_header = 30 + len(name_system) + 20  # zip64 extra for stored
+        dd_header = 30 + len(name_dd) + 20  # zip64 extra for stored
         base = (
             pos
             + 30 + len(name_binary) + binary_len
             + 30 + len(name_pad)
-            + sys_header
+            + dd_header
         )
         pad_len = (4096 - (base % 4096)) % 4096
-        sys_payload_offset = base + pad_len
-        assert sys_payload_offset % 4096 == 0
-        assert sys_payload_offset < (1 << 32), (
-            "everything before system.img must stay non-ZIP64 (<4 GiB)"
+        dd_payload_offset = base + pad_len
+        assert dd_payload_offset % 4096 == 0
+        assert dd_payload_offset < (1 << 32), (
+            f"everything before {dd_part}.img must stay non-ZIP64 (<4 GiB)"
         )
-        sys_offset_4k = sys_payload_offset // 4096
-        sys_size_4k = system_size // 4096
+        dd_offset_4k = dd_payload_offset // 4096
+        dd_size_4k = dd_size // 4096
 
         update_binary = render_update_binary(
             system_size, product_size, system_fs, product_fs,
-            sys_offset_4k, sys_size_4k, bundle_sizes,
+            dd_offset_4k, dd_size_4k, bundle_sizes,
             display_id=(extra_info or {}).get("display_id", ""),
             rom_type=(extra_info or {}).get("rom_type", "coloros"),
             hyperos_version=(extra_info or {}).get("hyperos_version", ""),
             donor_model=(extra_info or {}).get("donor_model", ""),
+            dd_part=dd_part,
         )
         assert len(update_binary) == binary_len, (
             "update-binary length changed between probe and real render"
         )
-        assert f"SYS_OFFSET_4K={sys_offset_4k:012d}" in update_binary
+        assert f"SYS_OFFSET_4K={dd_offset_4k:012d}" in update_binary
         z.writestr(
             name_binary, update_binary, compress_type=zipfile.ZIP_STORED
         )
         z.writestr(name_pad, b"\0" * pad_len, compress_type=zipfile.ZIP_STORED)
         # force_zip64 pins the 20-byte zip64 extra even for small test images
         # so the measured layout math holds for every image size.
-        sys_zinfo = zipfile.ZipInfo(name_system)
-        sys_zinfo.compress_type = zipfile.ZIP_STORED
-        with z.open(sys_zinfo, mode="w", force_zip64=True) as out_f, open(
-            system_img, "rb"
+        dd_zinfo = zipfile.ZipInfo(name_dd)
+        dd_zinfo.compress_type = zipfile.ZIP_STORED
+        with z.open(dd_zinfo, mode="w", force_zip64=True) as out_f, open(
+            dd_img, "rb"
         ) as in_f:
             for chunk in iter(lambda: in_f.read(8 * 1024 * 1024), b""):
                 out_f.write(chunk)
@@ -1573,13 +1606,13 @@ def build_twrp_zip(
     import struct as _struct
 
     with zipfile.ZipFile(output_zip) as z:
-        sys_info = z.getinfo(name_system)
-        assert sys_info.header_offset + 30 + len(name_system) + 20 == (
-            sys_payload_offset
-        ), f"system.img local header misplaced at {sys_info.header_offset}"
-        # Every pre-system entry must be non-ZIP64 (32-bit offsets).
+        dd_info = z.getinfo(name_dd)
+        assert dd_info.header_offset + 30 + len(name_dd) + 20 == (
+            dd_payload_offset
+        ), f"{name_dd} local header misplaced at {dd_info.header_offset}"
+        # Every pre-dd entry must be non-ZIP64 (32-bit offsets).
         for info in z.infolist():
-            if info.filename == name_system:
+            if info.filename == name_dd:
                 break
             assert info.header_offset < (1 << 32), info.filename
         # Round-trip every deflated entry against the build-info digests.
@@ -1587,8 +1620,8 @@ def build_twrp_zip(
             if info.compress_type != zipfile.ZIP_DEFLATED:
                 continue
             source_path = (
-                product_img
-                if info.filename == name_product
+                stream_img
+                if info.filename == name_stream
                 else bundle_imgs[os.path.basename(info.filename)[:-4]]
             )
             digest = hashlib.sha256()
@@ -1599,37 +1632,37 @@ def build_twrp_zip(
                 f"deflated {info.filename} failed sha256 verification"
             )
     with open(output_zip, "rb") as f:
-        f.seek(sys_info.header_offset + 26)
+        f.seek(dd_info.header_offset + 26)
         nlen, xlen = _struct.unpack("<HH", f.read(4))
-        real_payload = sys_info.header_offset + 30 + nlen + xlen
-        if real_payload != sys_payload_offset:
+        real_payload = dd_info.header_offset + 30 + nlen + xlen
+        if real_payload != dd_payload_offset:
             raise RuntimeError(
-                f"system.img payload offset mismatch: predicted "
-                f"{sys_payload_offset}, actual {real_payload}"
+                f"{dd_part}.img payload offset mismatch: predicted "
+                f"{dd_payload_offset}, actual {real_payload}"
             )
         # Byte-compare the payload edges and hash the whole stored range.
-        edge = min(1024 * 1024, system_size)
-        with open(system_img, "rb") as sf:
+        edge = min(1024 * 1024, dd_size)
+        with open(dd_img, "rb") as sf:
             f.seek(real_payload)
             assert f.read(edge) == sf.read(edge)
-            f.seek(real_payload + system_size - edge)
-            sf.seek(system_size - edge)
+            f.seek(real_payload + dd_size - edge)
+            sf.seek(dd_size - edge)
             assert f.read(edge) == sf.read(edge)
         f.seek(real_payload)
         digest = hashlib.sha256()
-        remaining = system_size
+        remaining = dd_size
         while remaining:
             chunk = f.read(min(8 * 1024 * 1024, remaining))
             if not chunk:
                 break
             digest.update(chunk)
             remaining -= len(chunk)
-        assert digest.hexdigest() == img_sha[system_img], (
-            "stored system.img payload failed sha256 verification"
+        assert digest.hexdigest() == img_sha[dd_img], (
+            f"stored {dd_part}.img payload failed sha256 verification"
         )
     log(
-        f"system.img payload at 4K block {sys_offset_4k} "
-        f"(byte {sys_payload_offset}, {sys_size_4k} blocks)"
+        f"{dd_part}.img payload at 4K block {dd_offset_4k} "
+        f"(byte {dd_payload_offset}, {dd_size_4k} blocks)"
     )
     size_mb = os.path.getsize(output_zip) // (1024 * 1024)
     log(f"Created {output_zip} ({size_mb} MB)")
