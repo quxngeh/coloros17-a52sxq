@@ -88,9 +88,16 @@ jobs:
       - name: Download ColorOS 17 firmware zip
         run: |
           mkdir -p tmp
-          aria2c -x 16 -s 16 -k 1M --file-allocation=none \
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          if ! aria2c -x 8 -s 8 -k 4M --file-allocation=none \
+            --disable-ipv6=true -U "$UA" \
             --continue=true --max-tries=5 --retry-wait=5 \
-            -d tmp -o firmware.zip "${{ inputs.firmware_url }}"
+            -d tmp -o firmware.zip "${{ inputs.firmware_url }}"; then
+            echo "aria2c failed; falling back to curl..."
+            rm -f tmp/firmware.zip.aria2
+            curl -L -f --retry 5 --retry-delay 5 -C - -A "$UA" \
+              -o tmp/firmware.zip "${{ inputs.firmware_url }}"
+          fi
           ls -lh tmp/firmware.zip
 
       - name: Build TWRP flashable zip
