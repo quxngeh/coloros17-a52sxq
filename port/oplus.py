@@ -219,7 +219,7 @@ ARM32_VENDOR_HAL_DIR = os.path.join(
 )
 # What the 32-bit vendor audio/DRM/CAS/Codec2 services load from the system
 # side (DT_NEEDED closure over the bundled vendor.img); bionic comes from the
-# runtime APEX.
+# runtime APEX, through the _BIONIC_LIBS links.
 _ARM32_SYSTEM_LIBS = (
     "libapexsupport.so",
     "libbinder_ndk.so",
@@ -233,9 +233,13 @@ _ARM32_RUNTIME_FILES = (
     "bin/linker64",
     "lib/bionic/libc.so",
     "lib/bionic/libdl.so",
+    "lib/bionic/libdl_android.so",
     "lib/bionic/libm.so",
     "lib64/bionic/libc.so",
 )
+
+# The vendor linker namespace looks bionic up in /system/lib, never in the APEX.
+_BIONIC_LIBS = ("libc.so", "libdl.so", "libdl_android.so", "libm.so")
 
 
 def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
@@ -308,6 +312,10 @@ def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
             )
             if not os.path.islink(dst):
                 os.chmod(dst, 0o644)
+    for name in _BIONIC_LIBS:
+        dst = os.path.join(dst_lib, name)
+        fsops.rmrf(dst)
+        fsops.symlink(f"/apex/com.android.runtime/lib/bionic/{name}", dst)
     ctx.log("Installed 32-bit vendor HAL runtime for 64-bit-only donor")
     return True
 

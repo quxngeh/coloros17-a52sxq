@@ -366,6 +366,11 @@ def test_64bit_only_donor_gets_arm32_vendor_runtime(tmp_path, monkeypatch):
         os.readlink(system / "bin" / "linker")
         == "/apex/com.android.runtime/bin/linker"
     )
+    for name in ("libc.so", "libdl.so", "libdl_android.so", "libm.so"):
+        assert (
+            os.readlink(system / "lib" / name)
+            == f"/apex/com.android.runtime/lib/bionic/{name}"
+        )
     assert (system / "lib" / "liblog.so").read_bytes() == b"arm32"
     assert (system / "lib64" / "liblog.so").read_bytes() == b"donor64"
 
