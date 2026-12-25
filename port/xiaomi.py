@@ -646,6 +646,77 @@ def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     return changed
 
 
+def _edit_hyperos_carrier_config(out_dir: str) -> bool:
+    """Set USSD-over-IMS and VoLTE QoS defaults in framework.jar
+    CarrierConfigManager for a52sxq ImsStack."""
+    ccm = oplus._find_smali(
+        out_dir,
+        os.path.join("android", "telephony", "CarrierConfigManager.smali"),
+    )
+    ims_voice = oplus._find_smali(
+        out_dir,
+        os.path.join(
+            "android", "telephony", "CarrierConfigManager$ImsVoice.smali"
+        ),
+    )
+    if not ccm or not ims_voice:
+        return False
+
+    changed = False
+    with open(ccm, "r") as f:
+        ccm_text = f.read()
+    ussd_re = re.compile(
+        r'(    const-string v1, "carrier_ussd_method_int"\n\n'
+        r'    invoke-virtual \{v0, v1, )(v\d+)(\}, Landroid/os/PersistableBundle;->putInt\(Ljava/lang/String;I\)V\n)'.replace(r"\},", r"\}")
+    )
+    # Match exact register used for 0 (e.g. v4)
+    ussd_pattern = re.compile(
+        r'(    const-string v1, "carrier_ussd_method_int"\n\n'
+        r"    invoke-virtual \{v0, v1, )v\d+(\}, Landroid/os/PersistableBundle;->putInt\(Ljava/lang/String;I\)V)"
+    )
+    if 'const/4 v2, 0x1\n\n    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V' not in ccm_text:
+        new_ccm, count = ussd_pattern.subn(
+            r"\g<1>v2\g<2>", ccm_text, count=1
+        )
+        if count:
+            new_ccm = new_ccm.replace(
+                '    const-string v1, "carrier_ussd_method_int"\n\n',
+                '    const-string v1, "carrier_ussd_method_int"\n\n    const/4 v2, 0x1\n\n',
+                1,
+            )
+            with open(ccm, "w") as f:
+                f.write(new_ccm)
+            changed = True
+
+    with open(ims_voice, "r") as f:
+        iv_text = f.read()
+    if "imsvoice.wait_qos_for_incoming_invite_without_precondition_bool" not in iv_text:
+        anchor = "    .line "
+        # Inject before the final return-object v0 in getDefaults()
+        idx = iv_text.rfind("    return-object v0\n")
+        if idx != -1:
+            inj = (
+                '    const-string v1, "imsvoice.voice_qos_precondition_supported_bool"\n\n'
+                "    const/4 v2, 0x1\n\n"
+                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
+                "    const/4 v2, 0x0\n\n"
+                '    const-string v1, "imsvoice.release_call_on_qos_lost_during_setup_bool"\n\n'
+                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
+                '    const-string v1, "imsvoice.wait_qos_for_incoming_invite_without_precondition_bool"\n\n'
+                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
+                '    const-string v1, "imsvoice.wait_qos_when_local_precondition_not_supported_bool"\n\n'
+                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
+                '    const-string v1, "imsvoice.policy_on_audio_qos_deactivation_int"\n\n'
+                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+            )
+            iv_text = iv_text[:idx] + inj + iv_text[idx:]
+            with open(ims_voice, "w") as f:
+                f.write(iv_text)
+            changed = True
+
+    return changed
+
+
 def patch_frameworks(ctx: PatchContext) -> None:
     if ctx.rom_type not in ("miui", "hyperos"):
         return
@@ -663,6 +734,14 @@ def patch_frameworks(ctx: PatchContext) -> None:
     _patch_zygote_system_ext_allowlist(ctx)
 
     framework_dir = os.path.join(ctx.system_root(), "framework")
+    framework_jar = os.path.join(framework_dir, "framework.jar")
+    if os.path.isfile(framework_jar) and edit_framework(
+        framework_jar, _edit_hyperos_carrier_config, no_debug_info=True
+    ):
+        ctx.log("Patched CarrierConfigManager defaults for USSD-over-IMS and VoLTE QoS")
+        fsops.rmrf(os.path.join(framework_dir, "oat", "arm64", "framework.*"))
+        fsops.rmrf(os.path.join(framework_dir, "framework.jar.fsv_meta"))
+
     services_jar = os.path.join(framework_dir, "services.jar")
     if os.path.isfile(services_jar):
 
