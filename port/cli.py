@@ -32,7 +32,7 @@ RESERVED_VENDOR_ODM_BYTES = 1_300_000_000
 MAX_SYSTEM_PRODUCT_BYTES = SUPER_SIZE - RESERVED_VENDOR_ODM_BYTES
 # Optional --bundle images for a standalone zip, flashed byte-for-byte (never
 # patched). Logical ones live in super next to system/product.
-ZIP_DEFLATE_LEVEL = 1
+ZIP_DEFLATE_LEVEL = 6
 
 BUNDLE_LOGICAL = ("vendor", "odm")
 BUNDLE_PHYSICAL = ("boot", "dtbo", "vendor_boot", "vbmeta", "vbmeta_system")
@@ -852,7 +852,18 @@ def _find_mkfs_erofs() -> str:
                 REPO_ROOT, "prebuilts", "bin", "Darwin", "local", "mkfs.erofs"
             )
         )
-        if platform.machine() == "arm64":
+        is_arm64 = platform.machine() == "arm64"
+        if not is_arm64:
+            try:
+                is_arm64 = (
+                    subprocess.check_output(
+                        ["sysctl", "-n", "hw.optional.arm64"], text=True
+                    ).strip()
+                    == "1"
+                )
+            except Exception:
+                pass
+        if is_arm64:
             bundled.append(
                 os.path.join(
                     REPO_ROOT, "prebuilts", "bin", "Darwin", "arm64", "mkfs.erofs"
