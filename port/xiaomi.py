@@ -554,15 +554,9 @@ def patch_frameworks(ctx: PatchContext) -> None:
             fsops.rmrf(os.path.join(system_ext, "framework", "oat", "arm64", "miui-services.*"))
             fsops.rmrf(os.path.join(system_ext, "framework", "miui-services.jar.fsv_meta"))
 
-        sysui_apk = os.path.join(
-            system_ext, "priv-app", "MiuiSystemUI", "MiuiSystemUI.apk"
-        )
-        if os.path.isfile(sysui_apk) and edit_framework(
-            sysui_apk, _edit_hyperos_fiveg_nsa, no_debug_info=True, no_res=True
-        ):
-            ctx.log("Patched MiuiSystemUI 5G NSA ServiceState.getNrState() fallback")
-            fsops.rmrf(os.path.join(system_ext, "priv-app", "MiuiSystemUI", "oat"))
-            fsops.rmrf(os.path.join(system_ext, "priv-app", "MiuiSystemUI", "MiuiSystemUI.apk.fsv_meta"))
+        # Do not repack MiuiSystemUI.apk with edit_framework(): apktool strips
+        # the platform APK signature (INSTALL_PARSE_FAILED_NO_CERTIFICATES),
+        # preventing PackageManager from installing com.android.systemui.
 
     product = ctx.partition_dirs.get("product")
     if product:
