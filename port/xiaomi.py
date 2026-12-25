@@ -1265,6 +1265,37 @@ def _unlock_cn_gms_and_install_saved_apps(ctx: PatchContext) -> None:
         ctx.log(f"Bundled saved Google apps into product/: {', '.join(installed)}")
 
 
+def _ensure_face_feature_xml(
+    ctx: PatchContext, stock_root: str | None = None
+) -> None:
+    """Advertise android.hardware.biometrics.face when ParanoidSense is staged."""
+    system_ext = ctx.partition_dirs.get("system_ext")
+    if not system_ext:
+        return
+    stock_root = stock_root or os.path.join(REPO_ROOT, "a52sxq_stock")
+    sense_staged = os.path.join(
+        system_ext, "priv-app", "ParanoidSense", "ParanoidSense.apk"
+    )
+    sense_stock = os.path.join(stock_root, "face", "ParanoidSense.apk")
+    if not (os.path.isfile(sense_staged) or os.path.isfile(sense_stock)):
+        return
+    dst = os.path.join(
+        system_ext, "etc", "permissions", "android.hardware.biometrics.face.xml"
+    )
+    if os.path.isfile(dst):
+        return
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(dst, "w") as f:
+        f.write(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<permissions>\n"
+            '    <feature name="android.hardware.biometrics.face" />\n'
+            "</permissions>\n"
+        )
+    os.chmod(dst, 0o644)
+    ctx.log("Installed android.hardware.biometrics.face.xml for ParanoidSense")
+
+
 def apply_hyperos_a52sxq_patches(
     ctx: PatchContext,
     *,
@@ -1284,6 +1315,7 @@ def apply_hyperos_a52sxq_patches(
     _clean_hyperos_conflicts(ctx)
     _apply_hyperos_device_props(ctx)
     _unlock_cn_gms_and_install_saved_apps(ctx)
+    _ensure_face_feature_xml(ctx, stock_root=stock_root)
     _strip_unresolved_product_cil_types(ctx, stock_root=stock_root)
     if not permissive:
         patch_selinux_enforcing(ctx, stock_root=stock_root)

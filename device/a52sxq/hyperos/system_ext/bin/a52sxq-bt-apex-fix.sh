@@ -7,7 +7,18 @@
 SRC=/apex/com.android.bt/lib64
 DST=/dev/bt_lib64
 
+i=0
+while [ ! -d "$SRC" ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+done
+
 if [ ! -d "$SRC" ]; then
+    log -t a52sxq-bt-apex-fix "$SRC not present"
+    exit 0
+fi
+
+if grep -q " $SRC tmpfs " /proc/mounts 2>/dev/null; then
     exit 0
 fi
 
