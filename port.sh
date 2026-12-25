@@ -39,6 +39,7 @@ WORK_DIR="./tmp/a52sxq_port"
 EXTRA_ARGS=()
 POSITIONAL=()
 REPACK=""
+SKIP_BUNDLE_FETCH=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -50,15 +51,20 @@ while [ $# -gt 0 ]; do
             WORK_DIR="$2"; shift 2 ;;
         --work-dir=*)
             WORK_DIR="${1#*=}"; shift ;;
-        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--permissive|--no-bundle|--cn-cards|--no-debloat|--dsu)
+        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--permissive|--cn-cards|--no-debloat|--dsu)
+            EXTRA_ARGS+=("$1"); shift ;;
+        --no-bundle)
+            SKIP_BUNDLE_FETCH=1
             EXTRA_ARGS+=("$1"); shift ;;
         --debloat-file|--keep|--debloat)
             EXTRA_ARGS+=("$1" "$2"); shift 2 ;;
         --debloat-file=*|--keep=*|--debloat=*)
             EXTRA_ARGS+=("$1"); shift ;;
         --bundle)
+            SKIP_BUNDLE_FETCH=1
             EXTRA_ARGS+=(--bundle "$2"); shift 2 ;;
         --bundle=*)
+            SKIP_BUNDLE_FETCH=1
             EXTRA_ARGS+=(--bundle "${1#*=}"); shift ;;
         --repack)
             REPACK="$2"; shift 2 ;;
@@ -111,8 +117,34 @@ if [ ! -e "$FIRMWARE" ]; then
 fi
 
 if [ ! -d "$SCRIPT_DIR/a52sxq_stock" ]; then
-    echo "Error: a52sxq_stock/ not found next to this script (needed for IMS/NFC/Aperture)" >&2
-    exit 1
+    STOCK_REPO="${A52SXQ_STOCK_REPO:-quxngeh/a52sxq_stock}"
+    if ! command -v gh >/dev/null 2>&1; then
+        echo "Error: a52sxq_stock/ not found and 'gh' CLI is not installed to fetch $STOCK_REPO" >&2
+        exit 1
+    fi
+    echo "a52sxq_stock/ not found; fetching from $STOCK_REPO..."
+    if ! gh repo clone "$STOCK_REPO" "$SCRIPT_DIR/a52sxq_stock" -- --depth 1; then
+        rm -rf "$SCRIPT_DIR/a52sxq_stock"
+        echo "Error: failed to clone $STOCK_REPO (ensure 'gh auth status' is logged in)" >&2
+        exit 1
+    fi
+    if [ "$SKIP_BUNDLE_FETCH" -eq 0 ]; then
+        echo "Fetching bundle from $STOCK_REPO latest release..."
+        mkdir -p "$SCRIPT_DIR/a52sxq_stock/bundle" "$SCRIPT_DIR/tmp"
+        if ! gh release download --repo "$STOCK_REPO" -p "bundle.tar.*" -D "$SCRIPT_DIR/tmp"; then
+            rm -rf "$SCRIPT_DIR/a52sxq_stock"
+            echo "Error: failed to download bundle.tar.* from $STOCK_REPO" >&2
+            exit 1
+        fi
+        BUNDLE_ARCHIVE="$(find "$SCRIPT_DIR/tmp" -maxdepth 1 -name 'bundle.tar.*' | head -n 1)"
+        if [ -z "$BUNDLE_ARCHIVE" ]; then
+            rm -rf "$SCRIPT_DIR/a52sxq_stock"
+            echo "Error: no bundle.tar.* asset found in $STOCK_REPO release" >&2
+            exit 1
+        fi
+        tar -xf "$BUNDLE_ARCHIVE" -C "$SCRIPT_DIR/a52sxq_stock/bundle"
+        rm -f "$BUNDLE_ARCHIVE"
+    fi
 fi
 
 if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then

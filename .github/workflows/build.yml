@@ -1,0 +1,125 @@
+name: Build ColorOS 17 Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware_url:
+        description: "Direct ColorOS 17 OTA zip URL (e.g. from roms.danielspringer.at)"
+        required: true
+        type: string
+      stock_repo:
+        description: "Private GitHub repo (owner/name) containing non-bundle a52sxq_stock/ files"
+        required: false
+        default: "quxngeh/a52sxq_stock"
+        type: string
+      bundle_tag:
+        description: "Release tag in stock_repo containing bundle.tar.zst (or 'latest')"
+        required: false
+        default: "latest"
+        type: string
+      fs:
+        description: "system.img filesystem"
+        required: false
+        default: "erofs"
+        type: choice
+        options:
+          - erofs
+          - ext4
+      include_bundle:
+        description: "Include vendor/odm/boot/dtbo/vendor_boot bundle from stock_repo release"
+        required: false
+        default: true
+        type: boolean
+      no_cn_cards:
+        description: "Remove Quick Glance and Intelligent Service Framework (--no-cn-cards)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout private a52sxq_stock repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.stock_repo }}
+          path: a52sxq_stock
+          token: ${{ secrets.STOCK_REPO_TOKEN }}
+
+      - name: Download bundle from stock_repo release
+        if: ${{ inputs.include_bundle }}
+        env:
+          GH_TOKEN: ${{ secrets.STOCK_REPO_TOKEN }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+          mkdir -p a52sxq_stock/bundle tmp
+          if [ "${{ inputs.bundle_tag }}" = "latest" ]; then
+            gh release download --repo "${{ inputs.stock_repo }}" -p "bundle.tar.*" -D tmp
+          else
+            gh release download "${{ inputs.bundle_tag }}" --repo "${{ inputs.stock_repo }}" -p "bundle.tar.*" -D tmp
+          fi
+          ARCHIVE="$(find tmp -maxdepth 1 -name 'bundle.tar.*' | head -n 1)"
+          if [ -z "$ARCHIVE" ]; then
+            echo "Error: no bundle.tar.* asset found in ${{ inputs.stock_repo }} release" >&2
+            exit 1
+          fi
+          tar -xf "$ARCHIVE" -C a52sxq_stock/bundle
+          rm -f "$ARCHIVE"
+          ls -lh a52sxq_stock/bundle
+
+      - name: Setup host dependencies and Python venv
+        run: |
+          python3 setup_host.py
+          echo "$GITHUB_WORKSPACE/prebuilts/bin/Linux/x86_64" >> "$GITHUB_PATH"
+
+      - name: Download ColorOS 17 firmware zip
+        run: |
+          mkdir -p tmp
+          UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          for attempt in $(seq 1 10); do
+            if curl -L -f --retry 5 --retry-delay 5 --retry-all-errors \
+              -C - -A "$UA" -o tmp/firmware.zip "${{ inputs.firmware_url }}"; then
+              break
+            fi
+            if [ "$attempt" -eq 10 ]; then
+              echo "Error: curl download failed after 10 attempts" >&2
+              exit 1
+            fi
+            echo "curl interrupted (attempt $attempt/10); resuming in 3s..."
+            sleep 3
+          done
+          ls -lh tmp/firmware.zip
+          unzip -tq tmp/firmware.zip
+
+      - name: Build TWRP flashable zip
+        run: |
+          ARGS=(--release --fs "${{ inputs.fs }}")
+          if [ "${{ inputs.include_bundle }}" != "true" ]; then
+            ARGS+=(--no-bundle)
+          fi
+          if [ "${{ inputs.no_cn_cards }}" = "true" ]; then
+            ARGS+=(--no-cn-cards)
+          fi
+          ./port.sh tmp/firmware.zip "${ARGS[@]}"
+          ls -lh out/
+
+      - name: Upload built TWRP zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: coloros17-a52sxq-${{ inputs.fs }}
+          path: out/*.zip
+          retention-days: 14
+          if-no-files-found: error
