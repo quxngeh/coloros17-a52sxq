@@ -6,10 +6,10 @@ if [ -z "$cur_usb" ] || [ "$cur_usb" = "none" ]; then
     setprop sys.usb.config adb
 fi
 /system/bin/settings put global device_name "Galaxy A52s 5G"
-# Provisioning: OplusBootReg (com.coloros.bootreg) is installed, so the setup
-# wizard owns device_provisioned / user_setup_complete on first boot. Only
-# pre-provision when the wizard is absent (e.g. --no-aperture-style builds).
-if ! pm path com.coloros.bootreg >/dev/null 2>&1; then
+# Provisioning: OplusBootReg (com.coloros.bootreg) or Xiaomi Provision
+# (com.android.provision) owns device_provisioned / user_setup_complete on first
+# boot when installed. Only pre-provision when no setup wizard is present.
+if ! pm path com.coloros.bootreg >/dev/null 2>&1 && ! pm path com.android.provision >/dev/null 2>&1; then
     /system/bin/settings put global device_provisioned 1
     /system/bin/settings put secure user_setup_complete 1
 fi
