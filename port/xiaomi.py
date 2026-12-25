@@ -513,6 +513,139 @@ def _edit_hyperos_fiveg_nsa(out_dir: str) -> bool:
     return True
 
 
+_HYPEROS_FP_EXT_SMALI = """.class public Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;
+.super Ljava/lang/Object;
+.source "FingerprintServiceProviderExtImpl.java"
+
+.field private final mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+.method public constructor <init>(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V
+    .locals 0
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    iput-object p1, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+    return-void
+.end method
+
+.method public static ensureHyperOsRegistered(Landroid/content/Context;Landroid/os/Handler;Lcom/android/server/biometrics/sensors/BiometricScheduler;)V
+    .locals 1
+
+    if-eqz p0, :cond_done
+
+    if-eqz p1, :cond_done
+
+    if-eqz p2, :cond_done
+
+    new-instance v0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;
+
+    invoke-direct {v0, p2}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;-><init>(Lcom/android/server/biometrics/sensors/BiometricScheduler;)V
+
+    invoke-static {v0, p0, p1, p2}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->ensureRegistered(Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;Landroid/content/Context;Landroid/os/Handler;Lcom/android/server/biometrics/sensors/BiometricScheduler;)V
+
+    :cond_done
+    return-void
+.end method
+
+.method public dispatchTouchDown()V
+    .locals 1
+
+    iget-object v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/BiometricScheduler;->getCurrentClient()Lcom/android/server/biometrics/sensors/BaseClientMonitor;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_done
+
+    invoke-static {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->onHalPointerDown(Lcom/android/server/biometrics/sensors/BaseClientMonitor;)V
+
+    :cond_done
+    return-void
+.end method
+
+.method public dispatchTouchUp()V
+    .locals 1
+
+    iget-object v0, p0, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->mScheduler:Lcom/android/server/biometrics/sensors/BiometricScheduler;
+
+    invoke-virtual {v0}, Lcom/android/server/biometrics/sensors/BiometricScheduler;->getCurrentClient()Lcom/android/server/biometrics/sensors/BaseClientMonitor;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_done
+
+    invoke-static {v0}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;->onHalPointerUp(Lcom/android/server/biometrics/sensors/BaseClientMonitor;)V
+
+    :cond_done
+    return-void
+.end method
+"""
+
+
+def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
+    """Install A52sxqUdfpsHelper + A52sxqFodWake into HyperOS FingerprintProvider."""
+    provider = oplus._find_smali(
+        out_dir,
+        os.path.join(
+            "com",
+            "android",
+            "server",
+            "biometrics",
+            "sensors",
+            "fingerprint",
+            "aidl",
+            "FingerprintProvider.smali",
+        ),
+    )
+    if not provider:
+        return False
+
+    aidl_dir = os.path.dirname(provider)
+    entries = [
+        ("FingerprintServiceProviderExtImpl.smali", _HYPEROS_FP_EXT_SMALI),
+        ("A52sxqUdfpsHelper.smali", oplus._A52SXQ_UDFPS_HELPER_SMALI),
+        ("A52sxqUdfpsHelper$1.smali", oplus._A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI),
+    ]
+    fod_dir = os.path.join(REPO_ROOT, "modules", "fod_wake", "smali")
+    wake_main = os.path.join(fod_dir, "A52sxqFodWake.smali")
+    if not os.path.isfile(wake_main):
+        raise FileNotFoundError(wake_main)
+    for wake_path in sorted(glob.glob(os.path.join(fod_dir, "A52sxqFodWake*.smali"))):
+        with open(wake_path, "r") as f:
+            entries.append((os.path.basename(wake_path), f.read()))
+
+    changed = False
+    for filename, content in entries:
+        target = os.path.join(aidl_dir, filename)
+        existing = None
+        if os.path.isfile(target):
+            with open(target, "r") as f:
+                existing = f.read()
+        if existing != content:
+            with open(target, "w") as f:
+                f.write(content)
+            changed = True
+
+    with open(provider, "r") as f:
+        text = f.read()
+    hook_call = (
+        "    invoke-virtual {v1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/Sensor;->getScheduler()Lcom/android/server/biometrics/sensors/BiometricScheduler;\n\n"
+        "    move-result-object p1\n\n"
+        "    invoke-static {v3, v4, p1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;->ensureHyperOsRegistered(Landroid/content/Context;Landroid/os/Handler;Lcom/android/server/biometrics/sensors/BiometricScheduler;)V\n"
+    )
+    if "FingerprintServiceProviderExtImpl;->ensureHyperOsRegistered" not in text:
+        anchor = "    invoke-virtual {v1, p2, p1}, Lcom/android/server/biometrics/sensors/fingerprint/aidl/Sensor;->init(Lcom/android/server/biometrics/sensors/fingerprint/GestureAvailabilityDispatcher;Lcom/android/server/biometrics/sensors/LockoutResetDispatcher;)V\n"
+        if anchor not in text:
+            return changed
+        text = text.replace(anchor, anchor + "\n" + hook_call, 1)
+        with open(provider, "w") as f:
+            f.write(text)
+        changed = True
+    return changed
+
+
 def patch_frameworks(ctx: PatchContext) -> None:
     if ctx.rom_type not in ("miui", "hyperos"):
         return
@@ -536,7 +669,8 @@ def patch_frameworks(ctx: PatchContext) -> None:
         def edit_services(out_dir: str) -> bool:
             changed = oplus._patch_signature_permission_allowlist(out_dir)
             changed = oplus._patch_shared_uid_allowlist(out_dir) or changed
-            return oplus._patch_a52sxq_face_sense(out_dir) or changed
+            changed = oplus._patch_a52sxq_face_sense(out_dir) or changed
+            return _patch_hyperos_udfps_bridge(out_dir) or changed
 
         if edit_framework(services_jar, edit_services, no_debug_info=True):
             oplus._remove_stale_profiles(services_jar)
