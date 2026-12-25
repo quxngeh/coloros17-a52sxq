@@ -934,6 +934,23 @@ def _find_mkfs_erofs() -> str:
                 REPO_ROOT, "prebuilts", "bin", "Darwin", "local", "mkfs.erofs"
             )
         )
+        is_arm64 = platform.machine() == "arm64"
+        if not is_arm64:
+            try:
+                is_arm64 = (
+                    subprocess.check_output(
+                        ["sysctl", "-n", "hw.optional.arm64"], text=True
+                    ).strip()
+                    == "1"
+                )
+            except Exception:
+                pass
+        if is_arm64:
+            bundled.append(
+                os.path.join(
+                    REPO_ROOT, "prebuilts", "bin", "Darwin", "arm64", "mkfs.erofs"
+                )
+            )
         bundled.append(
             os.path.join(REPO_ROOT, "prebuilts", "bin", "Darwin", "x86_64", "mkfs.erofs")
         )
