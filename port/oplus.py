@@ -212,6 +212,106 @@ def _patch_inputflinger_powerkey(ctx: PatchContext) -> None:
         )
 
 
+ARM32_VENDOR_HAL_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "a52sxq_stock",
+    "arm32_vendor_hal",
+)
+# What the 32-bit vendor audio/DRM/CAS/Codec2 services load from the system
+# side (DT_NEEDED closure over the bundled vendor.img); bionic comes from the
+# runtime APEX.
+_ARM32_SYSTEM_LIBS = (
+    "libapexsupport.so",
+    "libbinder_ndk.so",
+    "liblog.so",
+    "libnativewindow.so",
+    "libsync.so",
+    "libvndksupport.so",
+)
+_ARM32_RUNTIME_FILES = (
+    "bin/linker",
+    "bin/linker64",
+    "lib/bionic/libc.so",
+    "lib/bionic/libdl.so",
+    "lib/bionic/libm.so",
+    "lib64/bionic/libc.so",
+)
+
+
+def _install_arm32_vendor_hal(ctx: PatchContext) -> bool:
+    """Gives 64-bit-only donors the 32-bit runtime the a52sxq vendor needs.
+
+    The vendor's audio HAL is a 32-bit program. Without /system/bin/linker it
+    exits with 127, audioserver never registers and system_server is killed by
+    its watchdog on the boot animation, so missing files abort the build.
+    """
+    if not ctx.is_64bit_only:
+        return False
+
+    source = os.path.join(ARM32_VENDOR_HAL_DIR, "system")
+    runtime_apex = os.path.join(source, "apex", "com.android.runtime.apex")
+    linker = os.path.join(source, "bin", "linker")
+    lib_dir = os.path.join(source, "lib")
+    missing = [
+        path
+        for path in (
+            runtime_apex,
+            linker,
+            *(os.path.join(lib_dir, name) for name in _ARM32_SYSTEM_LIBS),
+        )
+        if not os.path.lexists(path)
+    ]
+    if missing:
+        raise RuntimeError(
+            "64-bit-only donor: the a52sxq vendor needs a 32-bit runtime to "
+            "boot, missing: " + ", ".join(missing)
+        )
+
+    with tempfile.TemporaryDirectory(prefix="a52sxq_arm32_") as tmp:
+        payload = os.path.join(tmp, "apex_payload.img")
+        found = (
+            _extract_files_from_apex_payload(
+                payload, _ARM32_RUNTIME_FILES, os.path.join(tmp, "out")
+            )
+            if _extract_tethering_apex_payload(runtime_apex, payload)
+            else {}
+        )
+    absent = [name for name in _ARM32_RUNTIME_FILES if name not in found]
+    if absent:
+        raise RuntimeError(
+            f"{runtime_apex} is not a 32+64-bit runtime APEX, missing: "
+            + ", ".join(absent)
+        )
+
+    system = ctx.system_root()
+    apex_dir = os.path.join(system, "apex")
+    os.makedirs(apex_dir, exist_ok=True)
+    for name in os.listdir(apex_dir):
+        if name.startswith("com.android.runtime"):
+            fsops.rmrf(os.path.join(apex_dir, name))
+    dst_apex = os.path.join(apex_dir, "com.android.runtime.apex")
+    fsops.copy_file(runtime_apex, dst_apex)
+    os.chmod(dst_apex, 0o644)
+
+    dst_linker = os.path.join(system, "bin", "linker")
+    os.makedirs(os.path.dirname(dst_linker), exist_ok=True)
+    fsops.rmrf(dst_linker)
+    fsops.symlink("/apex/com.android.runtime/bin/linker", dst_linker)
+
+    # Only /system/lib: the donor's own lib64 must stay untouched.
+    dst_lib = os.path.join(system, "lib")
+    shutil.copytree(lib_dir, dst_lib, symlinks=True, dirs_exist_ok=True)
+    for root, _, files in os.walk(lib_dir):
+        for name in files:
+            dst = os.path.join(
+                dst_lib, os.path.relpath(os.path.join(root, name), lib_dir)
+            )
+            if not os.path.islink(dst):
+                os.chmod(dst, 0o644)
+    ctx.log("Installed 32-bit vendor HAL runtime for 64-bit-only donor")
+    return True
+
+
 def _ensure_zygote_and_mediaserver(ctx: PatchContext) -> None:
     system = ctx.system_root()
     init_hw = os.path.join(system, "etc", "init", "hw")
@@ -2002,7 +2102,14 @@ def _install_a52sxq_face_unlock(
                         with open(target, "wb") as f:
                             f.write(patched)
 
-    whitelist = os.path.join(face_root, "privapp_whitelist_co.aospa.sense.xml")
+    def permission_xml(name: str) -> str:
+        path = os.path.join(face_root, name)
+        if os.path.isfile(path):
+            return path
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(repo_root, "device", "a52sxq", "face", name)
+
+    whitelist = permission_xml("privapp_whitelist_co.aospa.sense.xml")
     if os.path.isfile(whitelist):
         stage(
             whitelist,
@@ -2014,9 +2121,7 @@ def _install_a52sxq_face_unlock(
             ),
         )
 
-    hiddenapi = os.path.join(
-        face_root, "hiddenapi-whitelist-co.aospa.sense.xml"
-    )
+    hiddenapi = permission_xml("hiddenapi-whitelist-co.aospa.sense.xml")
     if os.path.isfile(hiddenapi):
         stage(
             hiddenapi,
@@ -5709,14 +5814,41 @@ def _patch_a52sxq_plus_key_chord(out_dir: str) -> bool:
     return True
 
 
+def _read_prop(path: str, key: str) -> str:
+    if not os.path.isfile(path):
+        return ""
+    with open(path, errors="surrogateescape") as f:
+        for line in f:
+            name, sep, value = line.strip().partition("=")
+            if sep and name == key:
+                return value
+    return ""
+
+
 def _install_a52sxq_ringtones(ctx: PatchContext) -> None:
     my_product = ctx.partition_dirs.get("my_product")
     if not my_product:
         return
-    source_root = os.path.join(
-        my_product, "res", "audio", "haptic_ringtone", "output170HZ"
+    # One folder per vibration motor frequency. The OnePlus 13T ships 170 Hz,
+    # the OnePlus 15 only 122-138 Hz.
+    haptic_root = os.path.join(my_product, "res", "audio", "haptic_ringtone")
+    source_root = next(
+        (
+            path
+            for path in (
+                os.path.join(haptic_root, name)
+                for name in ("output170HZ", "output130HZ")
+            )
+            if os.path.isdir(path)
+        ),
+        None,
     )
-    if not os.path.isdir(source_root):
+    if source_root is None:
+        if os.path.isdir(haptic_root):
+            raise RuntimeError(
+                "no known ringtone set in haptic_ringtone/, found: "
+                + ", ".join(sorted(os.listdir(haptic_root)))
+            )
         return
 
     targets = []
@@ -5744,6 +5876,20 @@ def _install_a52sxq_ringtones(ctx: PatchContext) -> None:
                 target = os.path.join(
                     partition, "media", "audio", category, filename
                 )
+                fsops.copy_file(source, target)
+                os.chmod(target, 0o644)
+                installed += 1
+    # The default alarm tone may exist only among the ringtones.
+    alarm = ""
+    if my_stock:
+        alarm = _read_prop(
+            os.path.join(my_stock, "build.prop"), "ro.config.alarm_alert"
+        )
+    source = os.path.join(source_root, "ringtones", alarm)
+    if alarm and os.path.isfile(source):
+        for partition in targets:
+            target = os.path.join(partition, "media", "audio", "alarms", alarm)
+            if not os.path.isfile(target):
                 fsops.copy_file(source, target)
                 os.chmod(target, 0o644)
                 installed += 1
@@ -7225,14 +7371,40 @@ _A52SXQ_FACE_SYNC_HELPER_SMALI = """.class public final Lcom/android/server/biom
 """
 
 
-def _patch_a52sxq_face_sense(out_dir: str) -> bool:
-    stock_root = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "a52sxq_stock",
+def _check_a52sxq_sense_smali(sense_smali: str) -> None:
+    """Rejects sense smali that was not adapted for ColorOS.
+
+    ActivityStarter is patched to call maybeRedirectFaceEnroll on every
+    activity start, so without it system_server dies with NoSuchMethodError.
+    """
+    sense = os.path.join(
+        sense_smali, "com", "android", "server", "biometrics", "sensors",
+        "face", "sense",
     )
-    sense_smali = os.path.join(stock_root, "face", "sense_smali")
-    if not os.path.isdir(sense_smali):
+    for name, needle in (
+        ("SenseUtils.smali", "maybeRedirectFaceEnroll(Landroid/content/Intent;)V"),
+        ("SenseProvider.smali", "getServiceProviderWrapper()"),
+    ):
+        path = os.path.join(sense, name)
+        text = ""
+        if os.path.isfile(path):
+            with open(path) as f:
+                text = f.read()
+        if needle not in text:
+            raise RuntimeError(
+                f"{path} is not adapted for ColorOS (no {needle}); the ROM "
+                "would crash on boot. Use device/a52sxq/face/sense_smali."
+            )
+
+
+def _patch_a52sxq_face_sense(out_dir: str) -> bool:
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    apk = os.path.join(repo_root, "a52sxq_stock", "face", "ParanoidSense.apk")
+    if not os.path.isfile(apk):
         return False
+    # ColorOS-adapted and tracked in git; a52sxq_stock only has PixelOS's own.
+    sense_smali = os.path.join(repo_root, "device", "a52sxq", "face", "sense_smali")
+    _check_a52sxq_sense_smali(sense_smali)
 
     target_dir_name = _a52sxq_last_smali_dir(out_dir)
     if target_dir_name is None:

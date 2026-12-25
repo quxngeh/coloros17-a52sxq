@@ -24,7 +24,8 @@ Firmware-to-TWRP port script for the Samsung Galaxy A52s 5G.
 - macOS or Linux build host
 - `python3` (or repo `.venv`) with packages from `requirements.txt`
 - `java`
-- `mkfs.erofs` (Android-capable build, or use `--fs ext4`)
+- `mkfs.erofs` (Android-capable build, or use `--fs ext4`). The bundled Apple Silicon
+  build needs `brew install pcre2 lz4 xz zstd xxhash`
 - Local `a52sxq_stock/` directory next to `port.sh`
 
 ## Usage

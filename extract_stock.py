@@ -45,6 +45,41 @@ FACE_LIBS = (
 )
 
 
+# 32-bit files 64-bit-only donors lack but the a52sxq vendor's audio, DRM, CAS
+# and Codec2 services load: _ARM32_SYSTEM_LIBS in port/oplus.py plus everything
+# those need in turn. Bionic itself is in the runtime APEX.
+ARM32_LIBS = (
+    "android.hardware.common-V2-ndk.so",
+    "android.hardware.graphics.allocator-V2-ndk.so",
+    "android.hardware.graphics.allocator@2.0.so",
+    "android.hardware.graphics.allocator@3.0.so",
+    "android.hardware.graphics.allocator@4.0.so",
+    "android.hardware.graphics.common-V7-ndk.so",
+    "android.hardware.graphics.common@1.0.so",
+    "android.hardware.graphics.common@1.1.so",
+    "android.hardware.graphics.common@1.2.so",
+    "android.hardware.graphics.mapper@2.0.so",
+    "android.hardware.graphics.mapper@2.1.so",
+    "android.hardware.graphics.mapper@3.0.so",
+    "android.hardware.graphics.mapper@4.0.so",
+    "libaconfig_storage_read_api_cc.so",
+    "libapexsupport.so",
+    "libbase.so",
+    "libbinder.so",
+    "libbinder_ndk.so",
+    "libc++.so",
+    "libcutils.so",
+    "libgralloctypes.so",
+    "libhidlbase.so",
+    "liblog.so",
+    "libnativewindow.so",
+    "libsync.so",
+    "libui.so",
+    "libutils.so",
+    "libvndksupport.so",
+)
+
+
 def _copy_file(src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copy2(src, dst)
@@ -281,55 +316,32 @@ def _copy_face(roots: dict[str, str | None], out_dir: str) -> list[str]:
     return copied
 
 
-def _extract_sense_smali(
-    roots: dict[str, str | None], out_dir: str, work_dir: str
-) -> list[str]:
-    import subprocess
-
-    system = roots.get("system")
+def _copy_arm32_vendor_hal(system: str | None, out_dir: str) -> list[str]:
+    """Collects the 32-bit runtime installed on 64-bit-only donors."""
     if not system:
         return []
-    services_jar = os.path.join(system, "framework", "services.jar")
-    apktool = os.path.join(REPO_ROOT, "prebuilts", "apktool", "apktool.jar")
-    if not os.path.isfile(services_jar) or not os.path.isfile(apktool):
+    files = [os.path.join("apex", "com.android.runtime.apex")]
+    files += [os.path.join("lib", name) for name in ARM32_LIBS]
+    linker = os.path.join(system, "bin", "linker")
+    missing = [f for f in files if not os.path.isfile(os.path.join(system, f))]
+    if not os.path.lexists(linker):
+        missing.append(os.path.join("bin", "linker"))
+    if missing:
+        print(
+            "WARNING: no arm32_vendor_hal/, 64-bit-only donors won't build; "
+            "missing from system: " + ", ".join(missing)
+        )
         return []
 
-    decode_dir = os.path.join(work_dir, "services_decoded")
-    shutil.rmtree(decode_dir, ignore_errors=True)
-    print("Decoding services.jar for face/sense_smali/ (apktool)...")
-    res = subprocess.run(
-        ["java", "-jar", apktool, "d", "-r", "-f", services_jar, "-o", decode_dir],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0:
-        print(f"WARNING: apktool decode of services.jar failed: {res.stderr.strip()}")
-        return []
-
-    copied: list[str] = []
-    sense_out = os.path.join(out_dir, "face", "sense_smali")
-    targets = (
-        os.path.join(
-            "com", "android", "server", "biometrics", "sensors", "face", "sense"
-        ),
-        os.path.join("vendor", "aospa", "biometrics", "face"),
-    )
-    for entry in sorted(os.listdir(decode_dir)):
-        if not entry.startswith("smali"):
-            continue
-        smali_root = os.path.join(decode_dir, entry)
-        if not os.path.isdir(smali_root):
-            continue
-        for rel in targets:
-            src = os.path.join(smali_root, rel)
-            if os.path.isdir(src):
-                dst = os.path.join(sense_out, rel)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-                item = f"face/sense_smali/{rel}"
-                if item not in copied:
-                    copied.append(item)
-    return copied
+    dst = os.path.join(out_dir, "arm32_vendor_hal", "system")
+    for name in files:
+        _copy_file(os.path.join(system, name), os.path.join(dst, name))
+    dst_linker = os.path.join(dst, "bin", "linker")
+    os.makedirs(os.path.dirname(dst_linker), exist_ok=True)
+    if os.path.lexists(dst_linker):
+        os.remove(dst_linker)
+    os.symlink("/apex/com.android.runtime/bin/linker", dst_linker)
+    return ["arm32_vendor_hal/system"]
 
 
 def _copy_bundle(raw_imgs: str, out_dir: str) -> list[str]:
@@ -435,8 +447,7 @@ def main(argv=None) -> int:
     copied.extend(_copy_nfc(roots, args.out, args.work_dir))
     copied.extend(_copy_camera(roots, args.out))
     copied.extend(_copy_face(roots, args.out))
-    if os.path.isfile(os.path.join(args.out, "face", "ParanoidSense.apk")):
-        copied.extend(_extract_sense_smali(roots, args.out, args.work_dir))
+    copied.extend(_copy_arm32_vendor_hal(roots["system"], args.out))
     if not args.no_bundle:
         copied.extend(_copy_bundle(raw_imgs, args.out))
 
@@ -447,14 +458,6 @@ def main(argv=None) -> int:
         print(f"  - {item}")
 
     _check_libdrm(roots["vendor"])
-
-    if os.path.isfile(
-        os.path.join(args.out, "face", "ParanoidSense.apk")
-    ) and not os.path.isdir(os.path.join(args.out, "face", "sense_smali")):
-        print(
-            "NOTE: face/sense_smali/ is not extracted automatically "
-            "(decompile services.jar if you need SenseProvider smali)."
-        )
 
     if not args.keep_work:
         shutil.rmtree(args.work_dir, ignore_errors=True)

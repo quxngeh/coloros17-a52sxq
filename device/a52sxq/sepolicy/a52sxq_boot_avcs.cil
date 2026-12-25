@@ -912,6 +912,18 @@
 ;; deadlocking AudioManager::closeSession() and causing every subsequent
 ;; VoLTE call to drop after ~2s with CODE_MEDIA_INIT_FAILED (401).
 (allow radio scheduling_policy_service (service_manager (find)))
+;; a52sxq_init DE relabel (com.android.nfc, com.android.imsstack), proc_meminfo,
+;; and sysfs_zram reset (captured from ColorOS full_logcat2.txt).
+(allow a52sxq_init a52sxq_init (capability (dac_read_search fowner)))
+(allow a52sxq_init system_userdir_file (dir (search)))
+(allow a52sxq_init system_data_file (dir (getattr search)))
+(allow a52sxq_init nfc_data_file (dir (getattr open read relabelfrom relabelto search)))
+(allow a52sxq_init nfc_data_file (file (getattr relabelfrom relabelto)))
+(allow a52sxq_init radio_data_file (dir (open read relabelfrom search)))
+(allow a52sxq_init radio_data_file (file (relabelfrom)))
+(allow a52sxq_init proc_meminfo (file (getattr open read)))
+(allow a52sxq_init sysfs_zram (dir (add_name)))
+(allow a52sxq_init sysfs_zram (file (create)))
 ; ---- Unshipped HIDL HAL lookups: audit-only noise ----
 ; The ColorOS image expects a handful of OPLUS/Pixelworks HALs that this
 ; device's stock vendor never shipped, so every lookup falls into the fallback

@@ -1,8 +1,12 @@
+import gzip
+import hashlib
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import zipfile
+import zlib
 
 import pytest
 
@@ -315,6 +319,129 @@ def test_a52sxq_bpf_file_contexts_and_init_mounts():
         "mount none /system/lib64/libservice-connectivity_a52sxq.so "
         "/apex/com.android.tethering/lib64/libservice-connectivity.so bind"
     ) in init_rc
+
+
+def test_64bit_only_donor_gets_arm32_vendor_runtime(tmp_path, monkeypatch):
+    from port import oplus
+
+    src = tmp_path / "helper" / "system"
+    for name in ("apex", "bin", "lib"):
+        (src / name).mkdir(parents=True)
+    system = tmp_path / "root" / "system"
+    (system / "apex").mkdir(parents=True)
+    (system / "lib64").mkdir()
+    (system / "lib64" / "liblog.so").write_bytes(b"donor64")
+    (system / "apex" / "com.android.runtime_compressed.apex").write_bytes(b"old")
+    ctx = PatchContext(
+        partition_dirs={"system": str(tmp_path / "root")},
+        image_files={},
+        log=lambda _: None,
+    )
+    monkeypatch.setattr(oplus, "ARM32_VENDOR_HAL_DIR", str(tmp_path / "helper"))
+
+    # 32/64-bit donors are left alone
+    assert oplus._install_arm32_vendor_hal(ctx) is False
+
+    ctx.is_64bit_only = True
+    with pytest.raises(RuntimeError, match="needs a 32-bit runtime"):
+        oplus._install_arm32_vendor_hal(ctx)
+
+    (src / "bin" / "linker").write_bytes(b"linker")
+    for name in oplus._ARM32_SYSTEM_LIBS:
+        (src / "lib" / name).write_bytes(b"arm32")
+    with zipfile.ZipFile(src / "apex" / "com.android.runtime.apex", "w") as zf:
+        zf.writestr("apex_payload.img", b"payload")
+    contents = {"bin/linker64": "x"}
+    monkeypatch.setattr(
+        oplus, "_extract_files_from_apex_payload", lambda *_: contents
+    )
+    with pytest.raises(RuntimeError, match="not a 32\\+64-bit runtime"):
+        oplus._install_arm32_vendor_hal(ctx)
+    assert (system / "apex" / "com.android.runtime_compressed.apex").exists()
+
+    contents.update(dict.fromkeys(oplus._ARM32_RUNTIME_FILES, "x"))
+    assert oplus._install_arm32_vendor_hal(ctx) is True
+    assert os.listdir(system / "apex") == ["com.android.runtime.apex"]
+    assert (
+        os.readlink(system / "bin" / "linker")
+        == "/apex/com.android.runtime/bin/linker"
+    )
+    assert (system / "lib" / "liblog.so").read_bytes() == b"arm32"
+    assert (system / "lib64" / "liblog.so").read_bytes() == b"donor64"
+
+
+def test_extract_stock_collects_arm32_vendor_hal(tmp_path, capsys):
+    import extract_stock
+    from port import oplus
+
+    assert set(oplus._ARM32_SYSTEM_LIBS) <= set(extract_stock.ARM32_LIBS)
+    system, out = tmp_path / "system", tmp_path / "stock"
+    for name in ("apex", "bin", "lib"):
+        (system / name).mkdir(parents=True)
+    (system / "apex" / "com.android.runtime.apex").write_bytes(b"apex")
+    (system / "bin" / "linker").symlink_to("/apex/nowhere")
+    assert extract_stock._copy_arm32_vendor_hal(str(system), str(out)) == []
+    assert "libbinder_ndk.so" in capsys.readouterr().out
+    assert not out.exists()
+
+    for name in extract_stock.ARM32_LIBS:
+        (system / "lib" / name).write_bytes(b"arm32")
+    for _ in range(2):
+        assert extract_stock._copy_arm32_vendor_hal(str(system), str(out))
+    dst = out / "arm32_vendor_hal" / "system"
+    assert sorted(os.listdir(dst / "lib")) == sorted(extract_stock.ARM32_LIBS)
+    assert (
+        os.readlink(dst / "bin" / "linker")
+        == "/apex/com.android.runtime/bin/linker"
+    )
+
+
+def test_low_disk_drops_unpacked_trees_before_zipping(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from port import cli
+
+    image = tmp_path / "system.img"
+    image.write_bytes(b"x" * 100)
+    for name in ("stage", "unpacked", "images"):
+        (tmp_path / name).mkdir()
+    out = str(tmp_path / "rom.zip")
+    for free, dropped in ((1 << 40, False), (1 << 20, True)):
+        monkeypatch.setattr(
+            cli.shutil, "disk_usage", lambda _, free=free: SimpleNamespace(free=free)
+        )
+        assert (
+            cli._free_space_for_zip(str(tmp_path), out, [str(image)], lambda _: None)
+            is dropped
+        )
+        assert (tmp_path / "unpacked").exists() is not dropped
+        assert (tmp_path / "stage").exists() is not dropped
+    assert (tmp_path / "images").exists()
+
+
+def test_default_output_name_has_region_date_and_time():
+    from port.cli import _default_output_zip
+
+    for display_id, prefix in (
+        ("CPH2747_17.0.2.301(EX01)", "ColorOS-Global-17.0.2"),
+        ("PKX110_17.0.1.201(CN01)", "ColorOS-CN-17.0.1"),
+        ("", "ColorOS-CN-17"),
+    ):
+        assert re.fullmatch(
+            re.escape(f"out/{prefix}-a52sxq-") + r"\d{8}-\d{4}\.zip",
+            _default_output_zip(display_id),
+        )
+
+
+def test_installer_header_names_the_donor():
+    from port.cli import _coloros_header
+
+    for display_id, line in (
+        ("PKX110_17.0.1.201(CN01)", "Ported from OnePlus 13T (PKX110)"),
+        ("CPH2747_17.0.2.301(EX01)", "Ported from OnePlus 15 (CPH2747)"),
+        ("CPH9999_17.0.2.301(EX01)", "Ported from OnePlus (CPH9999)"),
+    ):
+        assert _coloros_header(display_id)[1] == line
 
 
 def test_a52sxq_bpf_kver_patch_survives_branch_drift():
@@ -1835,6 +1962,35 @@ def test_install_a52sxq_ringtones(tmp_path):
     assert any("ringtone" in m for m in messages)
 
 
+def test_install_a52sxq_ringtones_oneplus15(tmp_path):
+    """The OnePlus 15 has no output170HZ and no default alarm in alarms/."""
+    from port.oplus import _install_a52sxq_ringtones
+
+    parts = {n: tmp_path / n for n in ("my_product", "product", "my_stock")}
+    haptic = parts["my_product"] / "res/audio/haptic_ringtone"
+    (haptic / "output122HZ").mkdir(parents=True)
+    parts["product"].mkdir()
+    parts["my_stock"].mkdir()
+    (parts["my_stock"] / "build.prop").write_text(
+        "ro.config.alarm_alert=Cloudscape.ogg\n"
+    )
+    ctx = PatchContext(
+        partition_dirs={k: str(v) for k, v in parts.items()},
+        image_files={},
+        log=lambda _: None,
+    )
+    with pytest.raises(RuntimeError, match="no known ringtone set"):
+        _install_a52sxq_ringtones(ctx)
+
+    (haptic / "output130HZ" / "ringtones").mkdir(parents=True)
+    (haptic / "output130HZ/ringtones/Cloudscape.ogg").write_bytes(b"130")
+    _install_a52sxq_ringtones(ctx)
+    for part in ("product", "my_stock"):
+        audio = parts[part] / "media" / "audio"
+        assert (audio / "ringtones/Cloudscape.ogg").read_bytes() == b"130"
+        assert (audio / "alarms/Cloudscape.ogg").read_bytes() == b"130"
+
+
 def test_install_a52sxq_ringtones_noop_without_source(tmp_path):
     from port.oplus import _install_a52sxq_ringtones
 
@@ -2455,7 +2611,7 @@ def test_a52sxq_render_update_binary(tmp_path):
 
     # system.img is dd'd straight out of the zip (toybox unzip can't do ZIP64);
     # product.img still streams via unzip -p (small, non-ZIP64 offset)
-    assert 'dd if="$ZIPFILE" of="$SYS_DEV" bs=4096' in script
+    assert 'gzip -dc | dd of="$SYS_DEV" bs=4M' in script
     assert 'unzip -p "$ZIPFILE" images/system.img' not in script
     assert (
         'unzip -p "$ZIPFILE" images/product.img | dd of="$PROD_DEV"' in script
@@ -2510,6 +2666,74 @@ def _write_fake_erofs(path: Path, blocks: int = 3) -> bytes:
     return bytes(data)
 
 
+def _installer_system_img(zip_path, binary: str) -> bytes:
+    """system.img as the installer reads it: by offset, cut to size, gunzip."""
+    off = int(re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
+    size = int(re.search(r"SYS_GZ_SIZE=(\d+)", binary).group(1))
+    with open(zip_path, "rb") as f:
+        f.seek(off)
+        return gzip.decompress(f.read(size))
+
+
+def test_a52sxq_gzip_is_one_member_across_blocks(tmp_path):
+    from port.cli import _write_gzip
+
+    data = os.urandom(5 << 20) + b"\0" * (30 << 20) + os.urandom(4096)
+    src, dst = tmp_path / "a.img", tmp_path / "a.gz"
+    src.write_bytes(data)
+    with open(dst, "wb") as f:
+        assert _write_gzip(str(src), f, 6) == f.tell()
+    unpack = zlib.decompressobj(31)
+    assert unpack.decompress(dst.read_bytes()) == data
+    assert unpack.eof and not unpack.unused_data
+    assert subprocess.run(["gzip", "-t", str(dst)]).returncode == 0
+
+
+def test_a52sxq_installer_system_write_and_verify(tmp_path):
+    """Runs the installer's own system lines against a real zip."""
+    from port.cli import build_twrp_zip
+
+    system, product = tmp_path / "system.img", tmp_path / "product.img"
+    data = _write_fake_erofs(system, blocks=700)
+    product.write_bytes(b"\x01" * 512)
+    out = tmp_path / "out.zip"
+    build_twrp_zip(str(system), str(product), str(out), log=lambda _: None)
+    with zipfile.ZipFile(out) as z:
+        binary = z.read("META-INF/com/google/android/update-binary").decode()
+    consts = "\n".join(
+        line for line in binary.splitlines()
+        if re.match(r"(SYSTEM_SIZE|SYSTEM_SHA256|SYS_\w+)=", line)
+        and "SYS_SUM" not in line and "SYS_DEV" not in line
+    )
+    write = next(line for line in binary.splitlines() if "| gzip -dc |" in line)
+    start = binary.index("SYS_SUM=")
+    verify = binary[start : binary.index("\n\n", start)]
+    # BSD dd has no conv=fsync on older macOS; the pipe is what matters here
+    write = write.replace(" conv=fsync", "")
+    dev = tmp_path / "dev"
+
+    def flash(zip_path):
+        script = (
+            f"abort() {{ echo \"$1\"; exit 1; }}\n{consts}\n"
+            f"ZIPFILE='{zip_path}'\nSYS_DEV='{dev}'\n{write}\n"
+            f"{verify.replace('sha256sum', 'shasum -a 256')}\n"
+        )
+        return subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+
+    res = flash(out)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert dev.read_bytes() == data
+
+    broken = bytearray(out.read_bytes())
+    off = int(re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
+    broken[off + 200] ^= 0xFF
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(broken)
+    dev.unlink()
+    res = flash(bad)
+    assert res.returncode == 1 and "checksum mismatch" in res.stdout
+
+
 def test_a52sxq_build_twrp_zip(tmp_path):
     from port.cli import build_twrp_zip
 
@@ -2534,13 +2758,13 @@ def test_a52sxq_build_twrp_zip(tmp_path):
         names = z.namelist()
         assert "META-INF/com/google/android/update-binary" in names
         assert "META-INF/com/google/android/updater-script" in names
-        assert "images/system.img" in names
+        assert "images/system.img.gz" in names
         assert "images/product.img" in names
         assert "build-info.txt" in names
-        # system.img is STORED (already compressed erofs); content round-trips
-        info = z.getinfo("images/system.img")
+        # a STORED .gz that the installer reads by offset
+        info = z.getinfo("images/system.img.gz")
         assert info.compress_type == zf.ZIP_STORED
-        assert z.read("images/system.img") == system_bytes
+        assert gzip.decompress(z.read("images/system.img.gz")) == system_bytes
         # updater-script is the dummy; real logic lives in update-binary
         assert z.read("META-INF/com/google/android/updater-script").startswith(
             b"# Dummy"
@@ -2550,13 +2774,13 @@ def test_a52sxq_build_twrp_zip(tmp_path):
         assert "PRODUCT_SIZE=512" in binary
         # dd extraction path + on-device magic verification
         assert 'skip="$SYS_OFFSET_4K"' in binary
-        assert 'count="$SYS_SIZE_4K"' in binary
+        assert f"SYSTEM_SHA256={hashlib.sha256(system_bytes).hexdigest()}\n" in binary
         assert "e2e1f5e0" in binary
         assert "53ef" in binary
         # product.img precedes system.img so toybox unzip reads it at <4 GiB
         assert (
             z.getinfo("images/product.img").header_offset
-            < z.getinfo("images/system.img").header_offset
+            < z.getinfo("images/system.img.gz").header_offset
         )
         # build-info carries sizes, hashes, super geometry, source name
         info_text = z.read("build-info.txt").decode()
@@ -2564,18 +2788,8 @@ def test_a52sxq_build_twrp_zip(tmp_path):
         assert "10643046400" in info_text
         assert "sha256=" in info_text
 
-    # the dd offsets inside update-binary reproduce system.img byte-for-byte
-    import re as _re
-
-    off = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
-    cnt = int(_re.search(r"SYS_SIZE_4K=(\d+)", binary).group(1)) * 4096
-    with open(out, "rb") as f:
-        f.seek(off)
-        assert f.read(cnt) == system_bytes, (
-            "SYS_OFFSET_4K/SYS_SIZE_4K must extract system.img byte-for-byte"
-        )
-    assert off % 4096 == 0
-    assert cnt == len(system_bytes)
+    # the offsets inside update-binary reproduce system.img byte-for-byte
+    assert _installer_system_img(out, binary) == system_bytes
 
 
 def test_a52sxq_build_twrp_zip_unaligned_system_rejected(tmp_path):
@@ -2826,6 +3040,7 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         "_patch_bluetooth_ldac",
         "_patch_oplus_performance_hal",
         "_prepare_a52sxq_bpf_compat",
+        "_install_arm32_vendor_hal",
         "_ensure_zygote_and_mediaserver",
         "_ensure_llndk_camera_metadata",
         "_clean_multimedia_daemon_list",
@@ -3059,17 +3274,22 @@ def test_a52sxq_render_update_binary_hardened(tmp_path):
     assert result.returncode == 0, result.stderr.decode()
 
     # zip entries verified present before flashing
-    assert 'unzip -l "$ZIPFILE" images/system.img' in script
+    assert 'unzip -l "$ZIPFILE" images/system.img.gz' in script
     assert 'unzip -l "$ZIPFILE" images/product.img' in script
-    assert script.index("images/system.img missing") < script.index(
-        "Flashing system"
-    )
-    # system.img comes straight out of the zip via aligned dd (no toybox unzip)
+    # ...and before anything in super is touched
+    for check in ("images/system.img.gz missing", "not found in this recovery"):
+        assert script.index(check) < script.index("$LPTOOLS unmap")
+    # system.img.gz comes straight out of the zip via aligned dd (no unzip)
+    assert 'dd if="$ZIPFILE" bs=4096 skip="$SYS_OFFSET_4K"' in script
     assert (
-        'dd if="$ZIPFILE" of="$SYS_DEV" bs=4096 skip="$SYS_OFFSET_4K"'
+        'head -c "$SYS_GZ_SIZE" | gzip -dc | dd of="$SYS_DEV" bs=4M conv=fsync'
         in script
     )
-    assert 'count="$SYS_SIZE_4K" conv=fsync' in script
+    assert "system.img checksum mismatch" in script
+    # mksh in recovery has 32-bit math, which >2 GiB sizes overflow
+    assert "$((" not in script
+    big = render_update_binary(7549624320, 512, sys_gz_size=6231542484)
+    assert "SYS_GZ_4K=000001521373\n" in big
     # product.img still streams via unzip -p with fsync (small, non-ZIP64)
     assert (
         'unzip -p "$ZIPFILE" images/product.img | dd of="$PROD_DEV" bs=4M conv=fsync'
@@ -3086,7 +3306,7 @@ def test_a52sxq_sense_smali_staging_compatibility():
     if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
         pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
-    sense_root = repo / "a52sxq_stock" / "face" / "sense_smali"
+    sense_root = repo / "device/a52sxq/face/sense_smali"
 
     provider = (
         sense_root
@@ -3272,8 +3492,8 @@ def _write_face_sense_fixture(base: Path):
 def test_patch_a52sxq_face_sense(tmp_path):
     from port.oplus import _patch_a52sxq_face_sense
 
-    stock_sense = Path(__file__).resolve().parents[1] / "a52sxq_stock/face/sense_smali"
-    if not stock_sense.is_dir():
+    repo = Path(__file__).resolve().parents[1]
+    if not (repo / "a52sxq_stock/face/ParanoidSense.apk").is_file():
         pytest.skip("a52sxq_stock not present")
 
     out_dir = tmp_path / "out"
@@ -3904,12 +4124,29 @@ def test_a52sxq_fod_scaling_udfps_optical(tmp_path):
     assert "uses_percentage_samples" not in text
 
 
+def test_a52sxq_unadapted_sense_smali_aborts(tmp_path):
+    from port.oplus import _check_a52sxq_sense_smali
+
+    sense = tmp_path / "com/android/server/biometrics/sensors/face/sense"
+    sense.mkdir(parents=True)
+    (sense / "SenseProvider.smali").write_text(
+        ".method public getServiceProviderWrapper()LX;"
+    )
+    (sense / "SenseUtils.smali").write_text(".method public canUseProvider()Z")
+    with pytest.raises(RuntimeError, match="not adapted for ColorOS"):
+        _check_a52sxq_sense_smali(str(tmp_path))
+    (sense / "SenseUtils.smali").write_text(
+        ".method maybeRedirectFaceEnroll(Landroid/content/Intent;)V"
+    )
+    _check_a52sxq_sense_smali(str(tmp_path))
+
+
 def test_a52sxq_face_enroll_redirect():
     if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
         pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
     utils = (
-        repo / "a52sxq_stock/face/sense_smali/com/android/server/biometrics"
+        repo / "device/a52sxq/face/sense_smali/com/android/server/biometrics"
         "/sensors/face/sense/SenseUtils.smali"
     ).read_text()
 
@@ -3996,8 +4233,9 @@ def test_a52sxq_boot_setup_sh_syntax():
 
 
 def test_a52sxq_preinstalled_google_apps(tmp_path):
-    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
-        pytest.skip("a52sxq_stock not present")
+    # Optional: Global donors already ship Gboard and Chrome.
+    if not (Path(__file__).resolve().parents[1] / "a52sxq_stock/gms").is_dir():
+        pytest.skip("a52sxq_stock/gms not present")
     import inspect
 
     import port.cli as port
@@ -4765,9 +5003,7 @@ def test_a52sxq_face_clear_and_remove_patch(tmp_path):
     # Verify self-healing migration when --reuse-cache still has the legacy v0/v1 loop injection.
     orig_hc = (
         Path(__file__).resolve().parents[1]
-        / "a52sxq_stock"
-        / "face"
-        / "sense_smali"
+        / "device/a52sxq/face/sense_smali"
         / "com"
         / "android"
         / "server"
@@ -5263,12 +5499,16 @@ def test_patch_a52sxq_noisy_services_and_logs(tmp_path):
 
 def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
     """Binary patches run against temp copies of the real staged libs:
-    correct bytes land at the verified offsets, and a second run is a no-op."""
+    correct bytes land at the functions' own offsets (they move between
+    donors), and a second run is a no-op."""
     import shutil
+    import struct
 
     import pytest
 
     from port.oplus import (
+        _arm64_b_target,
+        _elf64_symbol_file_offset,
         _patch_arm64_sret_stub,
         _patch_uah_client64,
         _patch_uah_log_tags,
@@ -5290,12 +5530,15 @@ def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
 
     # getQspmhalViaSnapdragonServices sret-stub: target prologue becomes
     # stp xzr, xzr, [x8]; ret at the branch target.
-    for lib, target_off in (
-        ("libupdateprof.qti.so", 0x47D0),
-        ("libtrigger-handler.so", 0x3A00),
-    ):
+    for lib in ("libupdateprof.qti.so", "libtrigger-handler.so"):
         dst = tmp_path / lib
         shutil.copy(stage / "lib64" / lib, dst)
+        original = dst.read_bytes()
+        thunk = _elf64_symbol_file_offset(
+            original, "_Z31getQspmhalViaSnapdragonServicesv"
+        )
+        (branch,) = struct.unpack_from("<I", original, thunk + 4)
+        target_off = _arm64_b_target(thunk + 4, branch)
         assert _patch_arm64_sret_stub(
             ctx, str(dst), "_Z31getQspmhalViaSnapdragonServicesv"
         )
@@ -5308,16 +5551,29 @@ def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
         assert dst.stat().st_size == size_after
         assert dst.read_bytes()[target_off : target_off + 8] == bytes.fromhex("ff7d00a9c0035fd6")
 
-    # liboplus-uah-client: link-to-death -> mov w0, #-1; ret at 0x1a454,
-    # urcc_get_hal -> ret at 0xde24, and bracketed tags de-bracketed.
+    # liboplus-uah-client: link-to-death (uahInit's 2nd bl) -> mov w0, #-1;
+    # ret, urcc_get_hal (after the urccResCtlRequest thunk) -> ret, and
+    # bracketed tags de-bracketed.
     dst = tmp_path / "liboplus-uah-client.so"
     shutil.copy(stage / "lib64" / "liboplus-uah-client.so", dst)
     assert _patch_uah_client64(ctx, str(dst))
     data = dst.read_bytes()
-    assert data[0x1A454 : 0x1A454 + 8] == bytes.fromhex("00008012c0035fd6")
-    assert data[0xDE24 : 0xDE24 + 8] == bytes.fromhex("c0035fd6ffc301d1")
+    init = _elf64_symbol_file_offset(data, "uahInit")
+    calls = [
+        _arm64_b_target(off, word)
+        for off in range(init, init + 0x40, 4)
+        for (word,) in [struct.unpack_from("<I", data, off)]
+        if word >> 26 == 0x25
+    ]
+    assert data[calls[1] : calls[1] + 8] == bytes.fromhex("00008012c0035fd6")
+    get_hal = 0x14 + _elf64_symbol_file_offset(
+        data,
+        "_ZN13urccHalclient17urccResCtlRequestEiiRNSt3__14listIN9UahClient8"
+        "ResourceENS0_9allocatorIS3_EEEEii",
+    )
+    assert data[get_hal : get_hal + 4] == bytes.fromhex("c0035fd6")
     assert _patch_uah_client64(ctx, str(dst))  # idempotent
-    assert dst.read_bytes()[0x1A454 : 0x1A454 + 8] == bytes.fromhex("00008012c0035fd6")
+    assert dst.read_bytes() == data
 
     for libdir in ("lib64", "lib"):
         src = stage / libdir / "liboplus-uah-client.so"
@@ -5959,7 +6215,6 @@ def test_patch_a52sxq_face_camera_state_skips_face_unlock(tmp_path):
 
 
 def test_a52sxq_build_twrp_zip_bundle(tmp_path):
-    import re as _re
     import zipfile as zf
 
     from port.cli import build_twrp_zip
@@ -5992,7 +6247,7 @@ def test_a52sxq_build_twrp_zip_bundle(tmp_path):
 
     with zf.ZipFile(out) as z:
         names = z.namelist()
-        sys_off = z.getinfo("images/system.img").header_offset
+        sys_off = z.getinfo("images/system.img.gz").header_offset
         for part, data in contents.items():
             assert z.read(f"images/{part}.img") == data
             assert z.getinfo(f"images/{part}.img").header_offset < sys_off
@@ -6014,10 +6269,7 @@ def test_a52sxq_build_twrp_zip_bundle(tmp_path):
     assert "bundled vendor.img: 8192 bytes" in info_text
 
     # system.img is still extractable byte-for-byte at the computed offset
-    off = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
-    with open(out, "rb") as f:
-        f.seek(off)
-        assert f.read(len(system_bytes)) == system_bytes
+    assert _installer_system_img(out, binary) == system_bytes
 
 
 def test_a52sxq_build_twrp_zip_bundle_reserve_guard(tmp_path, monkeypatch):
@@ -6110,7 +6362,7 @@ def test_a52sxq_repack_twrp_zip_reuses_images(tmp_path):
     )
     assert not (tmp_path / "work").exists()
     with zf.ZipFile(out) as z:
-        assert z.read("images/system.img") == system_bytes
+        assert gzip.decompress(z.read("images/system.img.gz")) == system_bytes
         assert z.read("images/product.img") == b"\x01" * 512
         assert z.read("images/dtbo.img") == b"\x07" * 4096
         info = z.read("build-info.txt").decode()
@@ -6118,12 +6370,8 @@ def test_a52sxq_repack_twrp_zip_reuses_images(tmp_path):
         assert "display_id: PKX110_TEST" in info
         assert "repacked_from: first.zip" in info
         binary = z.read("META-INF/com/google/android/update-binary").decode()
-    import re as _re
 
-    off = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
-    with open(out, "rb") as f:
-        f.seek(off)
-        assert f.read(len(system_bytes)) == system_bytes
+    assert _installer_system_img(out, binary) == system_bytes
 
 
 def test_a52sxq_main_repack_honours_output_path(tmp_path, monkeypatch):
@@ -6436,13 +6684,13 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
     )
 
     with zf.ZipFile(out) as z:
-        assert z.getinfo("images/system.img").compress_type == zf.ZIP_STORED
+        assert z.getinfo("images/system.img.gz").compress_type == zf.ZIP_STORED
         for name in ("images/product.img", "images/vendor.img"):
             assert z.getinfo(name).compress_type == zf.ZIP_DEFLATED
         # deflated round-trips
         assert z.read("images/product.img") == product_bytes
         assert z.read("images/vendor.img") == vendor_bytes
-        assert z.read("images/system.img") == system_bytes
+        assert gzip.decompress(z.read("images/system.img.gz")) == system_bytes
         # header derived from display_id
         binary = z.read("META-INF/com/google/android/update-binary").decode()
         assert (
@@ -6455,10 +6703,10 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
         assert "Resizing vendor" not in binary
         # every entry before system.img sits below 4 GiB (non-ZIP64)
         for info in z.infolist():
-            if info.filename == "images/system.img":
+            if info.filename == "images/system.img.gz":
                 break
             assert info.header_offset < (1 << 32)
-        hdr = z.getinfo("images/system.img").header_offset
+        hdr = z.getinfo("images/system.img.gz").header_offset
 
     # the embedded SYS_OFFSET_4K lands exactly on the stored payload
     offset = int(_re.search(r"SYS_OFFSET_4K=(\d+)", binary).group(1)) * 4096
@@ -6468,8 +6716,7 @@ def test_a52sxq_build_twrp_zip_deflated_measured_offset(tmp_path):
         payload = hdr + 30 + nlen + xlen
         assert payload == offset
         assert offset % 4096 == 0
-        f.seek(offset)
-        assert f.read(1024) == system_bytes[:1024]
+    assert _installer_system_img(out, binary) == system_bytes
 
 
 def test_a52sxq_mkfs_workers_flag():
@@ -6658,9 +6905,9 @@ def test_default_output_zip():
 
     assert _default_output_zip(
         "PKX110_17.0.1.201(CN01)", "20261214"
-    ) == os.path.join("out", "ColorOS-17.0.1-a52sxq-20261214.zip")
+    ) == os.path.join("out", "ColorOS-CN-17.0.1-a52sxq-20261214.zip")
     assert _default_output_zip("", "20261214") == os.path.join(
-        "out", "ColorOS-17-a52sxq-20261214.zip"
+        "out", "ColorOS-CN-17-a52sxq-20261214.zip"
     )
 
 

@@ -33,6 +33,5 @@ venv
 # Secrets and ids; never committed
 .env
 
-# a52sxq port: extracted stock firmware (proprietary) and locally built tools
+# a52sxq port: extracted stock firmware (proprietary)
 /a52sxq_stock/
-/prebuilts/bin/Darwin/local/
