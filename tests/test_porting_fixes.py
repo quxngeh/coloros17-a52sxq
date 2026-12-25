@@ -771,6 +771,7 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
 
     from port.oplus import (
         _apply_a52sxq_device_info,
+        _apply_a52sxq_identity,
         _clean_op15_overlays_and_features,
     )
 
@@ -823,6 +824,7 @@ def test_apply_a52sxq_device_info_replaces_stale_oneplus_props(tmp_path):
 
     _clean_op15_overlays_and_features(ctx)
     _apply_a52sxq_device_info(ctx)
+    _apply_a52sxq_identity(ctx)
 
     system_props = (system_root / "build.prop").read_text()
     my_product_props = (my_product / "build.prop").read_text()
@@ -1917,6 +1919,108 @@ def test_udfps_mask_writer_is_argument_free():
     ) not in source
 
 
+def test_a52sxq_identity_is_samsung(tmp_path):
+    from port.oplus import _apply_a52sxq_identity
+
+    system_root = tmp_path / "system_image" / "system"
+    product = tmp_path / "product" / "etc"
+    vendor = tmp_path / "vendor"
+    for d in (system_root, product, vendor):
+        d.mkdir(parents=True)
+    donor = "OnePlus/CPH2747/OP611FL1:17/CP2A.260605.016/B.R4T3:user/release-keys"
+    (system_root / "build.prop").write_text(
+        "ro.product.brand=OnePlus\n"
+        "ro.product.system.brand=OnePlus\n"
+        "ro.product.system.model=CPH2747\n"
+        f"ro.system.build.fingerprint={donor}\n"
+        "ro.build.display.id=CPH2747_17.0.2.300(EX01)\n"
+    )
+    (product / "build.prop").write_text(
+        "ro.product.product.manufacturer=OnePlus\n"
+        f"ro.product.build.fingerprint={donor}\n"
+    )
+    (vendor / "build.prop").write_text("ro.product.vendor.brand=samsung\n")
+    ctx = PatchContext(
+        partition_dirs={
+            "system": str(tmp_path / "system_image"),
+            "product": str(tmp_path / "product"),
+            "vendor": str(vendor),
+        },
+        image_files={},
+        log=lambda message: None,
+    )
+    _apply_a52sxq_identity(ctx)
+    lines = (system_root / "build.prop").read_text().splitlines()
+    for line in (
+        "ro.product.brand=samsung",
+        "ro.product.model=SM-A528B",
+        "ro.product.system.brand=samsung",
+        "ro.product.system.model=SM-A528B",
+        # donor build number stays, so an update changes the fingerprint
+        "ro.system.build.fingerprint=samsung/a52sxqxx/a52sxq:17/"
+        "CP2A.260605.016/B.R4T3:user/release-keys",
+        # ColorOS version stays the donor's
+        "ro.build.display.id=CPH2747_17.0.2.300(EX01)",
+    ):
+        assert lines.count(line) == 1, line
+    assert "OnePlus" not in (product / "build.prop").read_text()
+    assert (vendor / "build.prop").read_text() == "ro.product.vendor.brand=samsung\n"
+
+
+def test_a52sxq_oplus_brand_hook(tmp_path):
+    from port.oplus import _oplus_brand_smali, _patch_a52sxq_oplus_brand
+
+    app = tmp_path / "android" / "app"
+    osd = tmp_path / "android" / "os"
+    app.mkdir(parents=True)
+    osd.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="framework.jar lacks"):
+        _patch_a52sxq_oplus_brand(str(tmp_path))
+
+    (osd / "Build.smali").write_text(
+        ".class public Landroid/os/Build;\n"
+        ".field public static final whitelist BRAND:Ljava/lang/String;\n"
+        ".field public static final whitelist MANUFACTURER:Ljava/lang/String;\n"
+        ".field public static final whitelist MODEL:Ljava/lang/String;\n"
+    )
+    getter = (
+        ".method public static greylist get({})Ljava/lang/String;\n"
+        "    .locals 1\n\n    const-string v0, \"\"\n\n"
+        "    return-object v0\n.end method\n\n"
+    )
+    string = "Ljava/lang/String;"
+    (osd / "SystemProperties.smali").write_text(
+        ".class public Landroid/os/SystemProperties;\n"
+        + getter.format(string)
+        + getter.format(string * 2)
+    )
+    thread = app / "ActivityThread.smali"
+    thread.write_text(
+        ".class public Landroid/app/ActivityThread;\n"
+        ".method private blacklist handleBindApplication("
+        "Landroid/app/ActivityThread$AppBindData;)V\n"
+        "    .locals 30\n\n    return-void\n.end method\n\n"
+        ".method public static greylist systemMain()Landroid/app/ActivityThread;\n"
+        "    .locals 1\n\n    const/4 v0, 0x0\n\n"
+        "    return-object v0\n.end method\n"
+    )
+    assert _patch_a52sxq_oplus_brand(str(tmp_path)) is True
+    build = (osd / "Build.smali").read_text()
+    assert "static whitelist BRAND" in build
+    assert "static whitelist MANUFACTURER" in build
+    assert "static final whitelist MODEL" in build
+    text = thread.read_text()
+    assert "PortOplusBrand;->bind(" in text
+    assert "PortOplusBrand;->enable()V" in text
+    assert (osd / "SystemProperties.smali").read_text().count(
+        "PortOplusBrand;->apply("
+    ) == 2
+    helper = (app / "PortOplusBrand.smali").read_text()
+    assert helper == _oplus_brand_smali()
+    assert '"com.oplus."' in helper and '"com.google.' not in helper
+    assert _patch_a52sxq_oplus_brand(str(tmp_path)) is False
+
+
 def test_install_a52sxq_ringtones(tmp_path):
     from port.oplus import _install_a52sxq_ringtones
 
@@ -1947,7 +2051,9 @@ def test_install_a52sxq_ringtones(tmp_path):
 
     _install_a52sxq_ringtones(ctx)
 
-    for partition in (product, my_stock):
+    # MediaProvider scans both partitions: one copy only, or tones list twice.
+    assert not (product / "media").exists()
+    for partition in (my_stock,):
         ringtone = (
             partition / "media" / "audio" / "ringtones" / "Testringtones.ogg"
         )
@@ -1990,7 +2096,8 @@ def test_install_a52sxq_ringtones_oneplus15(tmp_path):
     (haptic / "output130HZ" / "ringtones").mkdir(parents=True)
     (haptic / "output130HZ/ringtones/Cloudscape.ogg").write_bytes(b"130")
     _install_a52sxq_ringtones(ctx)
-    for part in ("product", "my_stock"):
+    assert not (parts["product"] / "media").exists()
+    for part in ("my_stock",):
         audio = parts[part] / "media" / "audio"
         assert (audio / "ringtones/Cloudscape.ogg").read_bytes() == b"130"
         assert (audio / "alarms/Cloudscape.ogg").read_bytes() == b"130"
@@ -2989,8 +3096,8 @@ def test_a52sxq_launcher_dock_pins_phone_sms_chrome_aperture(tmp_path):
         ("com.android.mms", "com.android.mms.ui.ConversationList"),
         ("com.android.chrome", "com.google.android.apps.chrome.Main"),
         (
-            "com.google.android.apps.googlecamera.fishfood",
-            "com.google.android.apps.googlecamera.fishfood.MainActivity",
+            "org.lineageos.aperture",
+            "org.lineageos.aperture.CameraLauncher",
         ),
     ):
         entry = f'launcher:packageName="{pkg}"'
@@ -2998,8 +3105,11 @@ def test_a52sxq_launcher_dock_pins_phone_sms_chrome_aperture(tmp_path):
         assert found > pos
         assert f'launcher:className="{cls}"' in text
         pos = found
-    assert text.count("<resolve") == 0
-    assert text.count("launcher:className=") == 4
+    # one <resolve> per slot; the SMS slot prefers Google Messages, then mms
+    assert text.count("<resolve") == 4
+    assert text.index("com.google.android.apps.messaging") < text.index(
+        'launcher:packageName="com.android.mms"'
+    )
     assert 'launcher:container="-101"' in text
     assert text.rstrip().endswith("</favorites>")
     # the simple-mode workspace is rewritten too
@@ -5502,6 +5612,33 @@ def test_patch_a52sxq_noisy_services_and_logs(tmp_path):
 
 
 
+def test_arm64_sret_stub_zeroes_through_x8(tmp_path, monkeypatch):
+    """The stub must store through x8 (the AAPCS64 sret register). It once
+    used x15, which crashed system_server whenever a game was opened."""
+    import struct
+
+    import port.oplus as oplus
+
+    lib = tmp_path / "lib.so"
+    blob = bytearray(0x40)
+    struct.pack_into("<II", blob, 0, 0xD503245F, 0x14000003)  # bti c; b +12
+    struct.pack_into("<I", blob, 0x10, 0xD503233F)  # paciasp
+    lib.write_bytes(blob)
+    monkeypatch.setattr(oplus, "_elf64_symbol_file_offset", lambda data, name: 0)
+
+    class _Ctx:
+        def log(self, msg):
+            pass
+
+    assert oplus._patch_arm64_sret_stub(_Ctx(), str(lib), "sym")
+    stp, ret = struct.unpack_from("<II", lib.read_bytes(), 0x10)
+    assert stp & 0xFFC00000 == 0xA9000000  # stp x, x, [xn, #imm]
+    assert (stp >> 5) & 0x1F == 8  # base register: x8
+    assert stp & 0x1F == 31 and (stp >> 10) & 0x1F == 31  # xzr, xzr
+    assert (stp >> 15) & 0x7F == 0  # offset 0
+    assert ret == 0xD65F03C0
+
+
 def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
     """Binary patches run against temp copies of the real staged libs:
     correct bytes land at the functions' own offsets (they move between
@@ -5548,13 +5685,13 @@ def test_a52sxq_qspmhal_and_uah_patches_on_real_libs(tmp_path):
             ctx, str(dst), "_Z31getQspmhalViaSnapdragonServicesv"
         )
         data = dst.read_bytes()
-        assert data[target_off : target_off + 8] == bytes.fromhex("ff7d00a9c0035fd6"), lib
+        assert data[target_off : target_off + 8] == bytes.fromhex("1f7d00a9c0035fd6"), lib
         size_after = dst.stat().st_size
         assert _patch_arm64_sret_stub(
             ctx, str(dst), "_Z31getQspmhalViaSnapdragonServicesv"
         )
         assert dst.stat().st_size == size_after
-        assert dst.read_bytes()[target_off : target_off + 8] == bytes.fromhex("ff7d00a9c0035fd6")
+        assert dst.read_bytes()[target_off : target_off + 8] == bytes.fromhex("1f7d00a9c0035fd6")
 
     # liboplus-uah-client: link-to-death (uahInit's 2nd bl) -> mov w0, #-1;
     # ret, urcc_get_hal (after the urccResCtlRequest thunk) -> ret, and
@@ -7083,6 +7220,76 @@ def test_a52sxq_ims_sms_fallback(tmp_path):
     # idempotent (labels are renamed by baksmali on rebuild, so the guard
     # keys on the surviving instructions)
     assert _patch_a52sxq_ims_sms_fallback(str(tmp_path)) is False
+
+
+def test_a52sxq_ims_smsc_from_sim(tmp_path):
+    import re
+
+    from port.oplus import _A52SXQ_SMSC_HELPER, _patch_a52sxq_ims_smsc_from_sim
+
+    smali_dir = tmp_path / "com" / "android" / "internal" / "telephony"
+    smali_dir.mkdir(parents=True)
+    target = smali_dir / "ImsSmsDispatcher.smali"
+    target.write_text(
+        ".class public Lcom/android/internal/telephony/ImsSmsDispatcher;\n\n"
+        ".method public blacklist sendSms(Lcom/android/internal/telephony/"
+        "SMSDispatcher$SmsTracker;)V\n"
+        "    .locals 24\n\n"
+        "    if-eqz v0, :cond_2\n\n"
+        "    invoke-static {v0}, Lcom/android/internal/telephony/uicc/IccUtils;"
+        "->bytesToHexString([B)Ljava/lang/String;\n\n"
+        "    move-result-object v0\n\n"
+        "    :cond_2\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    assert _patch_a52sxq_ims_smsc_from_sim(str(tmp_path)) is True
+    text = target.read_text()
+    send = text[: text.index(".end method")]
+    assert "invoke-direct {v1, v0}" in send and "a52sxqSmscHex([B)" in send
+    assert "bytesToHexString" not in send
+    assert text.count(".method private blacklist a52sxqSmscHex") == 1
+    assert _patch_a52sxq_ims_smsc_from_sim(str(tmp_path)) is False
+
+    # The regexes embedded in the smali, unescaped the way smali does it.
+    strip, valid = (
+        m.replace("\\\\", "\\")
+        for m in re.findall(r'const-string v1, "([^"S][^"]*)"', _A52SXQ_SMSC_HELPER)
+    )
+
+    def number(uri):
+        value = re.sub(strip, "", uri)
+        return value if re.fullmatch(valid, value) else None
+
+    assert number("tel:+917011075009") == "+917011075009"
+    assert number("sip:+917011075009@ims.example;user=phone") == "+917011075009"
+    assert number("tel:+91-70110-75009;phone-context=x") == "+917011075009"
+    assert number("sip:smsc@ims.example") is None
+    assert number("") is None
+
+
+def test_wireless_charging_features_are_dropped(tmp_path):
+    from port.oplus import _drop_wireless_charging_features
+
+    ext = tmp_path / "etc" / "extension"
+    perm = tmp_path / "etc" / "permissions"
+    ext.mkdir(parents=True)
+    perm.mkdir(parents=True)
+    (ext / "a.xml").write_text(
+        '<extend_features>\n'
+        '\t<app_feature name="os.charge.settings.wirelesscharging.power" args="int:50"/>\n'
+        '\t<app_feature name="oplus.power.onwirelesscharger.support" />\n'
+        '\t<app_feature name="os.charge.settings.longchargeprotection.ai"/>\n'
+        '</extend_features>\n'
+    )
+    (perm / "b.xml").write_text(
+        '<permissions>\n<feature name="oplus.power.onwirelesscharger.support" />\n</permissions>\n'
+    )
+    assert _drop_wireless_charging_features(str(tmp_path)) == 3
+    kept = (ext / "a.xml").read_text() + (perm / "b.xml").read_text()
+    assert "longchargeprotection" in kept
+    assert 'name="oplus.power' not in kept and 'name="os.charge.settings.wireless' not in kept
+    assert _drop_wireless_charging_features(str(tmp_path)) == 0
 
 
 def test_a52sxq_ims_ussd_fallback(tmp_path):

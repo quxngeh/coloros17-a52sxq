@@ -591,6 +591,77 @@ def _partition_build_prop(ctx: PatchContext, partition: str) -> str | None:
     return None
 
 
+# Same stock build as the fingerprint in the bundled vendor/odm images.
+_A52SXQ_INCREMENTAL = "A528BXXUAGXK8"
+_A52SXQ_IDENTITY_PROPS = {
+    "ro.product.brand": "samsung",
+    "ro.product.manufacturer": "samsung",
+    "ro.product.model": "SM-A528B",
+    "ro.product.name": "a52sxqxx",
+    "ro.product.device": "a52sxq",
+    "ro.build.product": "a52sxq",
+    "ro.build.flavor": "a52sxqxx-user",
+    "ro.build.fingerprint": (
+        "samsung/a52sxqxx/a52sxq:11/RP1A.200720.012/"
+        f"{_A52SXQ_INCREMENTAL}:user/release-keys"
+    ),
+    "ro.build.description": (
+        f"a52sxqxx-user 11 RP1A.200720.012 {_A52SXQ_INCREMENTAL} release-keys"
+    ),
+    "ro.build.version.incremental": _A52SXQ_INCREMENTAL,
+}
+_PARTITION_PRODUCT_PROP_RE = re.compile(
+    r"^(ro\.product\.(?:system|system_ext|product|bootimage)\."
+    r"(brand|manufacturer|model|name|device))=.*$",
+    re.M,
+)
+_PARTITION_FINGERPRINT_RE = re.compile(
+    r"^(ro\.(?:system|system_ext|product|bootimage)\.build\.fingerprint)="
+    r"[^/\n]+/[^/\n]+/[^:\n]+:",
+    re.M,
+)
+
+
+def _apply_a52sxq_identity(ctx: PatchContext) -> None:
+    """Identify as the Samsung phone this is, not as the OnePlus donor.
+
+    Oplus apps still see OnePlus, see _patch_a52sxq_oplus_brand. The ColorOS
+    version props (ro.build.display.*, ro.build.version.ota) stay the donor's.
+    Partition fingerprints keep the donor's build number: PackageManager
+    detects a system update by comparing them.
+    """
+    forced = [os.path.join(ctx.system_root(), "build.prop")]
+    my_manifest_prop = _partition_build_prop(ctx, "my_manifest")
+    if my_manifest_prop:
+        forced.append(my_manifest_prop)
+    for path in forced:
+        for key, value in _A52SXQ_IDENTITY_PROPS.items():
+            _set_prop_clean(path, key, value)
+
+    paths = list(forced)
+    for partition in ctx.partition_dirs:
+        if partition not in ("system", "vendor", "odm"):
+            paths.append(_partition_build_prop(ctx, partition))
+    for path in dict.fromkeys(paths):
+        if not path or not os.path.isfile(path):
+            continue
+        with open(path, errors="surrogateescape", newline="") as f:
+            text = f.read()
+        new_text = _PARTITION_PRODUCT_PROP_RE.sub(
+            lambda m: (
+                f"{m[1]}={_A52SXQ_IDENTITY_PROPS['ro.product.' + m[2]]}"
+            ),
+            text,
+        )
+        new_text = _PARTITION_FINGERPRINT_RE.sub(
+            r"\1=samsung/a52sxqxx/a52sxq:", new_text
+        )
+        if new_text != text:
+            with open(path, "w", errors="surrogateescape", newline="") as f:
+                f.write(new_text)
+    ctx.log("Device identity: samsung SM-A528B (a52sxq)")
+
+
 def _apply_a52sxq_device_info(ctx: PatchContext) -> None:
     system_prop = os.path.join(ctx.system_root(), "build.prop")
     my_product_prop = _partition_build_prop(ctx, "my_product")
@@ -628,12 +699,6 @@ def _apply_a52sxq_device_info(ctx: PatchContext) -> None:
         "ro.vendor.oplus.market.name": "Galaxy A52s 5G",
         "ro.vendor.oplus.market.enname": "Galaxy A52s 5G",
         "ro.product.marketname": "Galaxy A52s 5G",
-        # Keep brand/manufacturer as OnePlus so ColorOS BrandEnvSdk (OPPO Account /
-        # HeyTap services) passes its MD5(Build.BRAND) check while About Phone
-        # still displays Galaxy A52s 5G / SM-A528B.
-        "ro.product.brand": "OnePlus",
-        "ro.product.manufacturer": "OnePlus",
-        "ro.product.model": "SM-A528B",
         "ro.product.oplus.cpuinfo": "Snapdragon 778G 5G",
         "ro.product.cpuinfo": "Snapdragon 778G 5G",
         "ro.product.batterycapacity": "4500",
@@ -951,6 +1016,35 @@ def _clean_multimedia_daemon_list(ctx: PatchContext) -> None:
         f.write(text)
 
 
+# The A52s 5G has no wireless charging coil. Battery disables its reverse
+# charging tile by itself once neither feature list declares support.
+_A52SXQ_WIRELESS_CHARGING_FEATURES = (
+    "oplus.power.onwirelesscharger.support",
+    "oplus.power.wirelesschgwhenwired.support",
+    "os.charge.settings.wirelesscharge.support",
+    "os.charge.settings.wirelesscharging.power",
+    "os.charge.settings.wirelesschargingcoil.position",
+)
+
+
+def _drop_wireless_charging_features(my_product: str) -> int:
+    names = "|".join(map(re.escape, _A52SXQ_WIRELESS_CHARGING_FEATURES))
+    pattern = re.compile(
+        rf'<(?:app_feature|oplus-feature|feature)\s+name="({names})"[^>]*/>'
+    )
+    dropped = 0
+    for sub in ("extension", "permissions"):
+        for path in sorted(glob.glob(os.path.join(my_product, "etc", sub, "*.xml"))):
+            with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+                text = f.read()
+            text, count = pattern.subn(r"<!-- disabled: \1 -->", text)
+            if count:
+                with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                    f.write(text)
+                dropped += count
+    return dropped
+
+
 def _clean_op15_overlays_and_features(ctx: PatchContext) -> None:
     my_product = ctx.partition_dirs.get("my_product")
     if not my_product:
@@ -986,6 +1080,10 @@ def _clean_op15_overlays_and_features(ctx: PatchContext) -> None:
         for feat in features:
             pattern = rf'<feature name="{re.escape(feat)}"\s*/>'
             fsops.sub_lines(xml_path, pattern, f"<!-- disabled: {feat} -->")
+
+    dropped = _drop_wireless_charging_features(my_product)
+    if dropped:
+        ctx.log(f"Dropped {dropped} wireless charging feature entries")
 
     uni_xml = os.path.join(my_product, "etc", "sys_global_uni_render_list.xml")
     if os.path.isfile(uni_xml):
@@ -5859,14 +5957,10 @@ def _install_a52sxq_ringtones(ctx: PatchContext) -> None:
             )
         return
 
-    targets = []
-    product = ctx.partition_dirs.get("product")
-    if product:
-        targets.append(product)
+    # MediaProvider scans both partitions, so a tone in each is listed twice.
     my_stock = ctx.partition_dirs.get("my_stock")
-    if my_stock:
-        targets.append(my_stock)
-    if not targets:
+    target_root = my_stock or ctx.partition_dirs.get("product")
+    if not target_root:
         return
 
     installed = 0
@@ -5880,13 +5974,12 @@ def _install_a52sxq_ringtones(ctx: PatchContext) -> None:
             source = os.path.join(source_dir, filename)
             if not os.path.isfile(source):
                 continue
-            for partition in targets:
-                target = os.path.join(
-                    partition, "media", "audio", category, filename
-                )
-                fsops.copy_file(source, target)
-                os.chmod(target, 0o644)
-                installed += 1
+            target = os.path.join(
+                target_root, "media", "audio", category, filename
+            )
+            fsops.copy_file(source, target)
+            os.chmod(target, 0o644)
+            installed += 1
     # The default alarm tone may exist only among the ringtones.
     alarm = ""
     if my_stock:
@@ -5895,12 +5988,11 @@ def _install_a52sxq_ringtones(ctx: PatchContext) -> None:
         )
     source = os.path.join(source_root, "ringtones", alarm)
     if alarm and os.path.isfile(source):
-        for partition in targets:
-            target = os.path.join(partition, "media", "audio", "alarms", alarm)
-            if not os.path.isfile(target):
-                fsops.copy_file(source, target)
-                os.chmod(target, 0o644)
-                installed += 1
+        target = os.path.join(target_root, "media", "audio", "alarms", alarm)
+        if not os.path.isfile(target):
+            fsops.copy_file(source, target)
+            os.chmod(target, 0o644)
+            installed += 1
     if installed:
         ctx.log(
             f"Installed {installed} stock ColorOS ringtone/notification tones"
@@ -9947,6 +10039,232 @@ def _patch_version_label(out_dir: str, suffix: str) -> bool:
     return changed
 
 
+_OPLUS_BRAND_CLASS = "Landroid/app/PortOplusBrand;"
+_OPLUS_BRAND_PREFIXES = (
+    "com.oplus.",
+    "com.coloros.",
+    "com.heytap.",
+    "com.oneplus.",
+    "net.oneplus.",
+    "com.nearme.",
+    "com.oppo.",
+    "com.aiunit",
+)
+# Oplus builds of AOSP apps that read the brand. Not a com.android. prefix:
+# Play Store (com.android.vending) and Chrome must see the real device.
+_OPLUS_BRAND_PACKAGES = (
+    "com.android.settings",
+    "com.android.settings.intelligence",
+    "com.android.systemui",
+    "com.android.launcher",
+    "com.android.contacts",
+    "com.android.contactspicker",
+    "com.android.incallui",
+    "com.android.phone",
+    "com.android.server.telecom",
+    "com.android.stk",
+    "com.android.bluetooth",
+    "com.android.providers.contacts",
+    "com.android.providers.settings",
+    "com.android.wallpaper.livepicker",
+)
+
+
+def _oplus_brand_smali() -> str:
+    prefixes = "".join(
+        f"""
+    const-string v0, "{prefix}"
+
+    invoke-virtual {{p0, v0}}, Ljava/lang/String;->startsWith(Ljava/lang/String;)Z
+
+    move-result v0
+
+    if-nez v0, :enable
+"""
+        for prefix in _OPLUS_BRAND_PREFIXES
+    )
+    packages = "".join(
+        f"""
+    const-string v0, "{package}"
+
+    invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-nez v0, :enable
+"""
+        for package in _OPLUS_BRAND_PACKAGES
+    )
+    return f"""\
+.class public final {_OPLUS_BRAND_CLASS}
+.super Ljava/lang/Object;
+.source "PortOplusBrand.java"
+
+
+# The phone identifies as samsung. HeyTap/OnePlus services reject any brand but
+# their own, so Oplus processes alone get OnePlus.
+.field private static sEnabled:Z
+
+
+.method public static enable()V
+    .registers 1
+
+    const-string v0, "OnePlus"
+
+    sput-object v0, Landroid/os/Build;->BRAND:Ljava/lang/String;
+
+    sput-object v0, Landroid/os/Build;->MANUFACTURER:Ljava/lang/String;
+
+    const/4 v0, 0x1
+
+    sput-boolean v0, {_OPLUS_BRAND_CLASS}->sEnabled:Z
+
+    return-void
+.end method
+
+.method static bind(Landroid/app/ActivityThread$AppBindData;)V
+    .registers 2
+
+    iget-object v0, p0, Landroid/app/ActivityThread$AppBindData;->appInfo:Landroid/content/pm/ApplicationInfo;
+
+    if-eqz v0, :done
+
+    iget-object v0, v0, Landroid/content/pm/ApplicationInfo;->packageName:Ljava/lang/String;
+
+    invoke-static {{v0}}, {_OPLUS_BRAND_CLASS}->bindPackage(Ljava/lang/String;)V
+
+    :done
+    return-void
+.end method
+
+.method private static bindPackage(Ljava/lang/String;)V
+    .registers 2
+
+    if-eqz p0, :done
+{prefixes}{packages}
+    :done
+    return-void
+
+    :enable
+    invoke-static {{}}, {_OPLUS_BRAND_CLASS}->enable()V
+
+    return-void
+.end method
+
+.method public static apply(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+
+    sget-boolean v0, {_OPLUS_BRAND_CLASS}->sEnabled:Z
+
+    if-eqz v0, :keep
+
+    const-string v0, "ro.product.brand"
+
+    invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-nez v0, :oneplus
+
+    const-string v0, "ro.product.manufacturer"
+
+    invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+    move-result v0
+
+    if-nez v0, :oneplus
+
+    :keep
+    return-object p1
+
+    :oneplus
+    const-string v0, "OnePlus"
+
+    return-object v0
+.end method
+"""
+
+
+def _patch_a52sxq_oplus_brand(out_dir: str) -> bool:
+    """Oplus apps and system_server see brand OnePlus, everything else samsung.
+
+    Applied before any app code runs. A missing hook aborts the build: without
+    it OPPO/OnePlus account and store services stop working.
+    """
+    paths = {
+        name: _find_smali(out_dir, os.path.join(*name.split("/")) + ".smali")
+        for name in (
+            "android/os/Build",
+            "android/os/SystemProperties",
+            "android/app/ActivityThread",
+        )
+    }
+    missing = [name for name, path in paths.items() if not path]
+    if missing:
+        raise RuntimeError("framework.jar lacks " + ", ".join(missing))
+    texts = {}
+    for name, path in paths.items():
+        with open(path, "r") as f:
+            texts[name] = f.read()
+    if _OPLUS_BRAND_CLASS in texts["android/app/ActivityThread"]:
+        return False
+
+    def sub(name: str, pattern: str, repl: str) -> None:
+        texts[name], count = re.subn(
+            pattern, repl, texts[name], flags=re.M | re.S
+        )
+        if count != 1:
+            raise RuntimeError(
+                f"Oplus brand hook: {count} matches in {name} for {pattern!r}"
+            )
+
+    for field in ("BRAND", "MANUFACTURER"):
+        sub(
+            "android/os/Build",
+            rf"^(\.field public static )final ([^\n]*\b{field}:Ljava/lang/String;)",
+            r"\1\2",
+        )
+    first_insn = r"\n    \.(?:locals|registers) \d+\n)(?=\n    [a-z])"
+    sub(
+        "android/app/ActivityThread",
+        r"^(\.method [^\n]* handleBindApplication"
+        r"\(Landroid/app/ActivityThread\$AppBindData;\)V" + first_insn,
+        r"\1\n    invoke-static/range {p1 .. p1}, "
+        + _OPLUS_BRAND_CLASS
+        + r"->bind(Landroid/app/ActivityThread$AppBindData;)V\n",
+    )
+    sub(
+        "android/app/ActivityThread",
+        r"^(\.method [^\n]* systemMain\(\)Landroid/app/ActivityThread;"
+        + first_insn,
+        r"\1\n    invoke-static {}, " + _OPLUS_BRAND_CLASS + r"->enable()V\n",
+    )
+    for params in (
+        "Ljava/lang/String;",
+        "Ljava/lang/String;Ljava/lang/String;",
+    ):
+        sub(
+            "android/os/SystemProperties",
+            r"^(\.method public static [^\n]* get\(" + params + r"\)"
+            r"Ljava/lang/String;\n(?:(?!^\.end method).)*?)"
+            r"(    return-object v0\n\.end method)",
+            r"\1    invoke-static {p0, v0}, "
+            + _OPLUS_BRAND_CLASS
+            + r"->apply(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+            r"\n\n    move-result-object v0\n\n\2",
+        )
+    for name, path in paths.items():
+        with open(path, "w") as f:
+            f.write(texts[name])
+    helper = os.path.join(
+        os.path.dirname(paths["android/app/ActivityThread"]),
+        "PortOplusBrand.smali",
+    )
+    with open(helper, "w") as f:
+        f.write(_oplus_brand_smali())
+    return True
+
+
 _A52SXQ_OSENSE_MEM_SCALE = 0.6
 
 
@@ -10062,7 +10380,9 @@ def _patch_arm64_sret_stub(ctx: PatchContext, filepath: str, symbol_name: str) -
             ctx.log(f"sret-stub: {symbol_name} is not a bti+b thunk in {filepath}")
             return False
         target = _arm64_b_target(off + 4, w1)
-        patch = bytes.fromhex("ff7d00a9c0035fd6")
+        # x8 carries the sret pointer. Encoding any other base register here
+        # writes through garbage and segfaults the caller (system_server).
+        patch = bytes.fromhex("1f7d00a9c0035fd6")
         if target + len(patch) > len(data):
             ctx.log(f"sret-stub: target out of range in {filepath}")
             return False
@@ -10397,6 +10717,127 @@ def _patch_a52sxq_ims_sms_fallback(out_dir: str) -> bool:
     text = text.replace(anchor, anchor + injection, 1)
     with open(target, "w") as f:
         f.write(text)
+    return True
+
+
+_A52SXQ_SMSC_HELPER = """
+.method private blacklist a52sxqSmscHex([B)Ljava/lang/String;
+    .locals 5
+
+    if-eqz p1, :cond_a52_sim
+
+    array-length v0, p1
+
+    const/4 v1, 0x2
+
+    if-le v0, v1, :cond_a52_sim
+
+    invoke-static {p1}, Lcom/android/internal/telephony/uicc/IccUtils;->bytesToHexString([B)Ljava/lang/String;
+
+    move-result-object v0
+
+    return-object v0
+
+    :cond_a52_sim
+    const/4 v4, 0x0
+
+    :try_start_a52
+    iget-object v0, p0, Lcom/android/internal/telephony/SMSDispatcher;->mPhone:Lcom/android/internal/telephony/Phone;
+
+    invoke-virtual {v0}, Lcom/android/internal/telephony/Phone;->getIccRecords()Lcom/android/internal/telephony/uicc/IccRecords;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_a52_none
+
+    invoke-virtual {v0}, Lcom/android/internal/telephony/uicc/IccRecords;->getSmscIdentity()Ljava/lang/String;
+
+    move-result-object v0
+
+    if-eqz v0, :cond_a52_none
+
+    const-string v1, "^(?i:tel|sips?):|[@;].*$|[-. ()]"
+
+    const-string v2, ""
+
+    invoke-virtual {v0, v1, v2}, Ljava/lang/String;->replaceAll(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "\\\\+?[0-9]{5,20}"
+
+    invoke-virtual {v0, v1}, Ljava/lang/String;->matches(Ljava/lang/String;)Z
+
+    move-result v1
+
+    if-eqz v1, :cond_a52_none
+
+    invoke-static {v0}, Landroid/telephony/PhoneNumberUtils;->networkPortionToCalledPartyBCDWithLength(Ljava/lang/String;)[B
+
+    move-result-object v0
+
+    if-eqz v0, :cond_a52_none
+
+    invoke-static {v0}, Lcom/android/internal/telephony/uicc/IccUtils;->bytesToHexString([B)Ljava/lang/String;
+
+    move-result-object v0
+
+    const-string v1, "SMSC missing, using EF_PSISMSC from the SIM"
+
+    invoke-direct {p0, v1}, Lcom/android/internal/telephony/ImsSmsDispatcher;->logd(Ljava/lang/String;)V
+    :try_end_a52
+    .catch Ljava/lang/RuntimeException; {:try_start_a52 .. :try_end_a52} :catch_a52
+
+    return-object v0
+
+    :catch_a52
+    move-exception v0
+
+    :cond_a52_none
+    return-object v4
+.end method
+"""
+
+
+def _patch_a52sxq_ims_smsc_from_sim(out_dir: str) -> bool:
+    """Give ImsStack the SIM's EF_PSISMSC when the RIL has no SMSC.
+
+    Samsung's RIL can return an empty GET_SMSC_ADDRESS, and ImsStack rejects
+    an SMS without one before it sends anything. The CS fallback then hides
+    that on 2G/3G carriers but cannot work on LTE-only ones (Jio), where every
+    outgoing SMS failed at once with RIL SYSTEM_ERR.
+    """
+    target = _find_smali(
+        out_dir,
+        os.path.join(
+            "com", "android", "internal", "telephony", "ImsSmsDispatcher.smali"
+        ),
+    )
+    if not target:
+        return False
+    with open(target, "r") as f:
+        text = f.read()
+    if "a52sxqSmscHex" in text:
+        return False
+    method = re.search(
+        r"^\.method public blacklist sendSms\(.*?^\.end method", text, re.S | re.M
+    )
+    if not method:
+        return False
+    # v0 holds the "smsc" bytes and v1 is `this`; both are low registers.
+    body, count = re.subn(
+        r"    if-eqz v0, :cond_\w+\n\s*"
+        r"invoke-static \{v0\}, Lcom/android/internal/telephony/uicc/IccUtils;"
+        r"->bytesToHexString\(\[B\)Ljava/lang/String;\n",
+        "    invoke-direct {v1, v0}, Lcom/android/internal/telephony/"
+        "ImsSmsDispatcher;->a52sxqSmscHex([B)Ljava/lang/String;\n",
+        method.group(0),
+    )
+    if count != 1:
+        return False
+    text = text[: method.start()] + body + text[method.end():]
+    with open(target, "w") as f:
+        f.write(text.rstrip("\n") + "\n" + _A52SXQ_SMSC_HELPER)
     return True
 
 
@@ -10883,6 +11324,7 @@ def _patch_oos17_frameworks(
                 changed = (
                     _patch_version_label(out_dir, version_label) or changed
                 )
+            changed = _patch_a52sxq_oplus_brand(out_dir) or changed
             return changed
 
         if edit_framework(
@@ -11026,6 +11468,7 @@ def _patch_oos17_frameworks(
 
         def edit_telephony(out_dir: str) -> bool:
             changed = _patch_a52sxq_ims_sms_fallback(out_dir)
+            changed = _patch_a52sxq_ims_smsc_from_sim(out_dir) or changed
             changed = _patch_a52sxq_ims_ussd_fallback(out_dir) or changed
             changed = _patch_a52sxq_sim_reenable(out_dir) or changed
             return changed
@@ -11194,3 +11637,4 @@ def after_rom_patches(ctx: PatchContext) -> None:
     _install_a52sxq_ringtones(ctx)
     _fix_oplus_opex_avbkey(ctx)
     _apply_a52sxq_device_info(ctx)
+    _apply_a52sxq_identity(ctx)

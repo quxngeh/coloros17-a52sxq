@@ -328,61 +328,94 @@ def _append_props_dedup(prop_path: str, lines: list[str]) -> int:
     return added
 
 
-# Default OplusLauncher hotseat (dock), left to right. The fishfood lens
-# launcher is a NoDisplay alias that opens LineageOS Aperture.
+A52SXQ_CAMERA = ("org.lineageos.aperture", "org.lineageos.aperture.CameraLauncher")
+# Default OplusLauncher hotseat (dock), left to right. The first installed app
+# of a slot wins: Global donors ship Google Messages, CN ones Oplus Messages.
 A52SXQ_DOCK_FAVORITES = (
-    ("com.android.contacts", "com.android.contacts.DialtactsActivityAlias"),
-    ("com.android.mms", "com.android.mms.ui.ConversationList"),
-    ("com.android.chrome", "com.google.android.apps.chrome.Main"),
+    (("com.android.contacts", "com.android.contacts.DialtactsActivityAlias"),),
     (
-        "com.google.android.apps.googlecamera.fishfood",
-        "com.google.android.apps.googlecamera.fishfood.MainActivity",
+        (
+            "com.google.android.apps.messaging",
+            "com.google.android.apps.messaging.ui.ConversationListActivity",
+        ),
+        ("com.android.mms", "com.android.mms.ui.ConversationList"),
     ),
+    (("com.android.chrome", "com.google.android.apps.chrome.Main"),),
+    (A52SXQ_CAMERA,),
 )
 
 
-def _patch_a52sxq_launcher_dock(stage_system: str, log=default_log) -> bool:
-    """Rewrites the OplusLauncher default hotseat (dock) in the ColorOS
-    material-config workspaces. The stock entries point at the removed stock
-    browser/camera packages, which leaves empty dock slots; this pins Phone,
-    SMS, Chrome and the Aperture camera lens instead. Returns True when at
-    least one workspace was rewritten."""
-    launcher_etc = os.path.join(stage_system, "my_product", "etc", "launcher")
-    patched = False
-    for name in ("default_workspace.xml", "default_workspace_simple.xml"):
-        path = os.path.join(launcher_etc, name)
-        if not os.path.isfile(path):
-            continue
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        marker = "<!-- Hotseat"
-        if marker not in text:
-            continue
-        head, _, _ = text.partition(marker)
-        favorites = []
-        for pos, (pkg, cls) in enumerate(A52SXQ_DOCK_FAVORITES):
-            favorites.append(
-                "    <favorite\n"
-                f'        launcher:className="{cls}"\n'
-                '        launcher:container="-101"\n'
-                f'        launcher:packageName="{pkg}"\n'
-                f'        launcher:screen="{pos}"\n'
-                f'        launcher:x="{pos}"\n'
-                '        launcher:y="0" />\n'
+def _stock_camera_to_aperture(text: str) -> str:
+    """Points the workspace entries of the removed Oplus camera at Aperture."""
+
+    def swap(match: re.Match) -> str:
+        entry = match.group(0)
+        if 'launcher:packageName="com.oplus.camera"' not in entry:
+            return entry
+        for attr, value in zip(("packageName", "className"), A52SXQ_CAMERA):
+            entry = re.sub(
+                rf'launcher:{attr}="[^"]*"', f'launcher:{attr}="{value}"', entry
             )
-        dock = (
-            "<!-- Hotseat (We use the screen as the position of the item in "
-            "the hotseat) -->\n"
-            + "\n".join(favorites)
-            + "</favorites>\n"
+        return entry
+
+    return re.sub(r"<favorite\b[^>]*>", swap, text)
+
+
+def _patch_a52sxq_launcher_dock(stage_system: str, log=default_log) -> bool:
+    """Puts Aperture in the default OplusLauncher dock.
+
+    The CN workspaces in my_product/etc/launcher point at removed browser and
+    camera packages, so their whole hotseat is rewritten. Global donors use the
+    regional ones in my_product/cust/<region>, whose other slots work as they
+    are. Returns True when at least one workspace was changed."""
+    my_product = os.path.join(stage_system, "my_product")
+    default_dir = os.path.join(my_product, "etc", "launcher")
+    patched = []
+    for path in sorted(
+        glob.glob(os.path.join(default_dir, "default_workspace*.xml"))
+        + glob.glob(
+            os.path.join(
+                my_product, "cust", "*", "etc", "launcher", "default_workspace*.xml"
+            )
         )
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(head + dock)
-        patched = True
-        log(f"Pinned a52sxq dock in {name} (phone, sms, chrome, aperture)")
-    if not patched:
+    ):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        new_text = _stock_camera_to_aperture(text)
+        marker = "<!-- Hotseat"
+        if os.path.dirname(path) == default_dir and marker in new_text:
+            slots = []
+            for pos, apps in enumerate(A52SXQ_DOCK_FAVORITES):
+                favorites = "\n".join(
+                    "        <favorite\n"
+                    f'            launcher:className="{cls}"\n'
+                    f'            launcher:packageName="{pkg}" />'
+                    for pkg, cls in apps
+                )
+                slots.append(
+                    "    <resolve\n"
+                    '        launcher:container="-101"\n'
+                    f'        launcher:screen="{pos}"\n'
+                    f'        launcher:x="{pos}"\n'
+                    '        launcher:y="0">\n'
+                    f"{favorites}\n"
+                    "    </resolve>\n"
+                )
+            new_text = (
+                new_text.partition(marker)[0]
+                + "<!-- Hotseat (We use the screen as the position of the item "
+                "in the hotseat) -->\n" + "\n".join(slots) + "</favorites>\n"
+            )
+        if new_text == text:
+            continue
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(new_text)
+        patched.append(os.path.relpath(path, my_product))
+    if patched:
+        log("Aperture in the default dock: " + ", ".join(patched))
+    else:
         log("No launcher workspace found; dock left untouched")
-    return patched
+    return bool(patched)
 
 
 def apply_a52sxq_patches(
