@@ -569,7 +569,11 @@ def apply_a52sxq_patches(
     oplus._patch_inputflinger_powerkey(ctx)
     oplus._patch_bluetooth_ldac(ctx)
     oplus._patch_oplus_performance_hal(ctx)
-    oplus._prepare_a52sxq_bpf_compat(ctx)
+    if oplus._prepare_a52sxq_bpf_compat(ctx) is False:
+        raise RuntimeError(
+            "a52sxq BPF shims were not staged (see log): stock netbpfload "
+            "rejects kernel 5.4 and the ROM would reboot with bpfloader-failed"
+        )
     oplus._ensure_zygote_and_mediaserver(ctx)
     oplus._ensure_llndk_camera_metadata(ctx)
     oplus._clean_multimedia_daemon_list(ctx)

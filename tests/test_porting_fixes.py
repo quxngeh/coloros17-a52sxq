@@ -317,6 +317,27 @@ def test_a52sxq_bpf_file_contexts_and_init_mounts():
     ) in init_rc
 
 
+def test_a52sxq_bpf_kver_patch_survives_branch_drift():
+    from port.oplus import _A52SXQ_BPF_HEXPATCHES, _resolve_bcond_drift
+
+    old, new = _A52SXQ_BPF_HEXPATCHES["bin/netbpfload"][2][1]
+    # CPH2747_17.0.2.301 netbpfload: same code, b.hs targets moved.
+    drifted = "081d08530841092b62280054e90b40b90801092b22280054"
+    nop = "1f2003d5"
+    raw = bytes.fromhex(nop + drifted + nop)
+
+    assert _resolve_bcond_drift(bytes.fromhex(old), old, new) == (old, new)
+    assert _resolve_bcond_drift(raw, old, new) == (
+        drifted,
+        "081d08530841092b62280054e81d805248a1a0721f2003d5",
+    )
+    # ambiguous, different condition, or changed instruction: refuse
+    assert _resolve_bcond_drift(raw + raw, old, new) is None
+    for a, b in (("62280054", "63280054"), ("0801092b", "0802092b")):
+        changed = bytes.fromhex(nop + drifted.replace(a, b) + nop)
+        assert _resolve_bcond_drift(changed, old, new) is None
+
+
 def test_prepare_a52sxq_bpf_compat_real_tethering_apex(tmp_path):
     from port.oplus import _prepare_a52sxq_bpf_compat
 

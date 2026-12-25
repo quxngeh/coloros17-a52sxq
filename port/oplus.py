@@ -700,20 +700,64 @@ def _prepare_laurel_bpf_compat(ctx: PatchContext) -> None:
             os.chmod(dst_path, mode)
 
 
-def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
+def _resolve_bcond_drift(
+    raw: bytes, old_hex: str, new_hex: str
+) -> tuple[str, str] | None:
+    """Match an AArch64 patch even if its b.cond targets moved.
+
+    A rebuilt binary keeps the instructions but shifts branch distances, so
+    ignore the imm19 of B.cond words. Returns the (old, new) hex carrying the
+    binary's real branches, or None unless exactly one place matches.
+    """
+    old, new = bytes.fromhex(old_hex), bytes.fromhex(new_hex)
+    if old in raw:
+        return old_hex, new_hex
+
+    def is_bcond(word: bytes) -> bool:
+        return word[3] == 0x54 and not word[0] & 0x10
+
+    words = [old[i : i + 4] for i in range(0, len(old), 4)]
+    pattern = b"".join(
+        b"[" + re.escape(bytes(b << 5 | w[0] & 0x1F for b in range(8))) + b"]"
+        rb"[\x00-\xff]{2}\x54"
+        if is_bcond(w)
+        else re.escape(w)
+        for w in words
+    )
+    hits = [
+        m.start()
+        for m in re.finditer(b"(?=" + pattern + b")", raw)
+        if m.start() % 4 == 0
+    ]
+    if len(hits) != 1:
+        return None
+
+    found = raw[hits[0] : hits[0] + len(old)]
+    patched = bytearray(new)
+    for i, word in enumerate(words):
+        if is_bcond(word) and new[i * 4 : i * 4 + 4] == word:
+            patched[i * 4 : i * 4 + 4] = found[i * 4 : i * 4 + 4]
+    return found.hex(), patched.hex()
+
+
+def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> bool:
+    """Stages the 5.4 BPF shims; False if any is missing (5.4 won't boot)."""
     system = ctx.system_root()
     apex_dir = os.path.join(system, "apex")
     candidates = sorted(
         glob.glob(os.path.join(apex_dir, "*android.tethering*.apex"))
     )
     if not candidates:
-        return
+        ctx.log("a52sxq BPF: no tethering APEX found")
+        return False
+
+    staged = 0
 
     with tempfile.TemporaryDirectory(prefix="a52sxq_bpf_") as tmp:
         payload_img = os.path.join(tmp, "apex_payload.img")
         if not _extract_tethering_apex_payload(candidates[0], payload_img):
             ctx.log("a52sxq BPF: unable to extract tethering apex_payload.img")
-            return
+            return False
 
         extract_dir = os.path.join(tmp, "extracted")
         extracted = _extract_files_from_apex_payload(
@@ -734,19 +778,15 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
 
             with open(src_path, "rb") as f:
                 raw = f.read()
-            missing = [
-                old_hex
-                for old_hex, _ in patches
-                if bytes.fromhex(old_hex) not in raw
-            ]
-            if missing:
+            resolved = [_resolve_bcond_drift(raw, *patch) for patch in patches]
+            if None in resolved:
                 ctx.log(
                     f"a52sxq BPF: {apex_rel} pattern did not match; "
                     f"leaving {sys_rel} unstaged"
                 )
                 continue
 
-            for old_hex, new_hex in patches:
+            for old_hex, new_hex in resolved:
                 hexpatch(ctx, src_path, old_hex, new_hex)
             if stub_sym and not patch_elf_symbol(
                 ctx, src_path, stub_sym, "00008052c0035fd6"
@@ -762,6 +802,9 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> None:
             fsops.copy_file(src_path, dst_path)
             os.chmod(dst_path, mode)
             ctx.log(f"a52sxq BPF: staged {sys_rel}")
+            staged += 1
+
+    return staged == len(_A52SXQ_BPF_HEXPATCHES)
 
 
 def _clean_multimedia_daemon_list(ctx: PatchContext) -> None:
