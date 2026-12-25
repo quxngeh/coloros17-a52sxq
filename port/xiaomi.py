@@ -891,8 +891,53 @@ def _cil_declarations(path: str) -> set[str]:
     return declared
 
 
+_A52SXQ_VENDOR_TYPES = {
+    "hal_keymaster_default",
+    "hal_gatekeeper_default",
+    "tee",
+    "hal_fingerprint_default",
+    "vendor_cdsprpcd",
+    "vendor_sensors",
+    "hal_audio_default",
+    "hal_camera_default",
+    "hal_graphics_allocator_default",
+    "hal_graphics_composer_default",
+    "vendor_hal_drm_widevine",
+    "vendor_adsprpcd",
+    "vendor_sysfs_scsi_host",
+}
+
+
+def _ensure_bundle_selinux_cils(stock_root: str, part: str) -> str | None:
+    """Extracts etc/selinux/*.cil from bundle/<part>.img into <part>_selinux/."""
+    out_dir = os.path.join(stock_root, f"{part}_selinux")
+    if os.path.isdir(out_dir) and any(
+        n.endswith(".cil") for n in os.listdir(out_dir)
+    ):
+        return out_dir
+    img = os.path.join(stock_root, "bundle", f"{part}.img")
+    if not os.path.isfile(img):
+        return None
+    import port
+
+    fs_type = port.detect_filesystem(img)
+    with tempfile.TemporaryDirectory(prefix=f"{part}_cil_") as tmp:
+        if port.unpack_filesystem(img, tmp, fs_type=fs_type) != 0:
+            return None
+        se_dir = os.path.join(tmp, "etc", "selinux")
+        if not os.path.isdir(se_dir):
+            return None
+        cils = [n for n in os.listdir(se_dir) if n.endswith(".cil")]
+        if not cils:
+            return None
+        os.makedirs(out_dir, exist_ok=True)
+        for name in cils:
+            shutil.copy2(os.path.join(se_dir, name), os.path.join(out_dir, name))
+    return out_dir
+
+
 def _combined_cil_types(ctx: PatchContext, stock_root: str | None) -> set[str]:
-    declared = {"a52sxq_init"}
+    declared = {"a52sxq_init"} | _A52SXQ_VENDOR_TYPES
     candidates = []
     system = ctx.system_root()
     candidates.append(os.path.join(system, "etc", "selinux", "plat_sepolicy.cil"))
@@ -903,8 +948,12 @@ def _combined_cil_types(ctx: PatchContext, stock_root: str | None) -> set[str]:
                 os.path.join(part_dir, "etc", "selinux", f"{partition}_sepolicy.cil")
             )
     if stock_root:
-        for subdir in ("vendor_selinux", "odm_selinux"):
+        for part, subdir in (("vendor", "vendor_selinux"), ("odm", "odm_selinux")):
             root = os.path.join(stock_root, subdir)
+            if not (os.path.isdir(root) and any(n.endswith(".cil") for n in os.listdir(root))):
+                extracted = _ensure_bundle_selinux_cils(stock_root, part)
+                if extracted:
+                    root = extracted
             if os.path.isdir(root):
                 for name in sorted(os.listdir(root)):
                     if name.endswith(".cil"):
