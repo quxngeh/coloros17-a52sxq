@@ -138,14 +138,29 @@ if [ ! -d "$SCRIPT_DIR/a52sxq_stock" ]; then
     fi
 fi
 
-if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
-    PYTHON="$SCRIPT_DIR/.venv/bin/python"
-else
-    PYTHON="$(command -v python3 || true)"
+if [ ! -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+    echo "Creating .venv and installing requirements.txt..."
+    if command -v uv >/dev/null 2>&1; then
+        uv venv --python 3.12 "$SCRIPT_DIR/.venv" || uv venv "$SCRIPT_DIR/.venv"
+        uv pip install --python "$SCRIPT_DIR/.venv/bin/python" -r "$SCRIPT_DIR/requirements.txt"
+    else
+        SYS_PYTHON="$(command -v python3 || true)"
+        if [ -z "$SYS_PYTHON" ]; then
+            echo "Error: no python3 interpreter found to create .venv" >&2
+            exit 1
+        fi
+        "$SYS_PYTHON" -m venv "$SCRIPT_DIR/.venv"
+        "$SCRIPT_DIR/.venv/bin/pip" install -r "$SCRIPT_DIR/requirements.txt"
+    fi
 fi
-if [ -z "$PYTHON" ]; then
-    echo "Error: no python interpreter found (.venv/bin/python or python3)" >&2
-    exit 1
+PYTHON="$SCRIPT_DIR/.venv/bin/python"
+if ! "$PYTHON" -c "import lz4, zstandard, google.protobuf" >/dev/null 2>&1; then
+    echo "Installing missing Python dependencies into .venv..."
+    if command -v uv >/dev/null 2>&1; then
+        uv pip install --python "$PYTHON" -r "$SCRIPT_DIR/requirements.txt"
+    else
+        "$SCRIPT_DIR/.venv/bin/pip" install -r "$SCRIPT_DIR/requirements.txt"
+    fi
 fi
 
 if [ "$FS" = "erofs" ] && ! command -v mkfs.erofs >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/mkfs.erofs ] && [ ! -x "$SCRIPT_DIR/prebuilts/bin/Darwin/x86_64/mkfs.erofs" ]; then
