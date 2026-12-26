@@ -1639,6 +1639,8 @@ def apply_hyperos_a52sxq_patches(
         product=ctx.partition_dirs.get("product"),
         permissive=permissive,
     )
+    if system_ext:
+        hardware.install_a52sxq_bt_apex_fix(system_ext, permissive, script_mode=0o644)
     _clean_hyperos_conflicts(ctx)
     _apply_hyperos_device_props(ctx)
     _unlock_cn_gms_and_install_saved_apps(ctx)

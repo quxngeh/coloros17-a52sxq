@@ -4367,7 +4367,7 @@ def _install_a52sxq_oplus_charger(ctx: PatchContext) -> None:
         return
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     service_bin = os.path.join(
-        repo_root, "device", "a52sxq", "bin",
+        repo_root, "device", "a52sxq", "coloros", "bin",
         "vendor.oplus.hardware.charger-V12-service",
     )
     if not os.path.isfile(service_bin):

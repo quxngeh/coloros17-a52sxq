@@ -4182,7 +4182,7 @@ def _check_a52sxq_sense_smali(sense_smali: str) -> None:
         if needle not in text:
             raise RuntimeError(
                 f"{path} is not adapted for ColorOS (no {needle}); the ROM "
-                "would crash on boot. Use device/a52sxq/face/sense_smali."
+                "would crash on boot. Use device/a52sxq/coloros/face/sense_smali."
             )
 
 
@@ -4203,7 +4203,7 @@ def _patch_a52sxq_face_sense(out_dir: str, stock_smali: bool = False) -> bool:
         if not os.path.isfile(apk):
             return False
         sense_smali = os.path.join(
-            repo_root, "device", "a52sxq", "face", "sense_smali"
+            repo_root, "device", "a52sxq", "coloros", "face", "sense_smali"
         )
         _check_a52sxq_sense_smali(sense_smali)
 
@@ -5422,3 +5422,34 @@ def _patch_a52sxq_imsmedia_aaudio_timeout(ctx: PatchContext) -> bool:
             "WARNING: libimsmedia.so not found; skipped AAudio timeout patch"
         )
     return changed
+
+
+_BT_APEX_FIX_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "device", "a52sxq", "bt_apex_fix",
+)
+
+
+def install_a52sxq_bt_apex_fix(
+    system_ext: str, permissive: bool = False, script_mode: int = 0o755
+) -> int:
+    """Binds Bluetooth libraries matching the a52sxq stack over the donor's APEX.
+
+    Returns the number of files installed.
+    """
+    copied = 0
+    for relative, mode in (
+        (os.path.join("etc", "init", "init.a52sxq_bt.rc"), 0o644),
+        (os.path.join("bin", "a52sxq-bt-apex-fix.sh"), script_mode),
+    ):
+        source = os.path.join(_BT_APEX_FIX_DIR, relative)
+        if not os.path.isfile(source):
+            continue
+        target = os.path.join(system_ext, relative)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        fsops.copy_file(source, target)
+        if permissive and relative.endswith(".rc"):
+            fsops.sub_lines(target, r"u:r:a52sxq_init:s0", r"u:r:su:s0")
+        os.chmod(target, mode)
+        copied += 1
+    return copied

@@ -1070,8 +1070,8 @@ def test_ensure_device_features_xml_creates_a52sxq_120hz_fallback(tmp_path):
 
 def test_hyperos_bt_apex_fix_assets_and_installation(tmp_path):
     repo = Path(__file__).resolve().parents[1]
-    script_path = repo / "device/a52sxq/hyperos/system_ext/bin/a52sxq-bt-apex-fix.sh"
-    rc_path = repo / "device/a52sxq/hyperos/system_ext/etc/init/init.a52sxq_bt.rc"
+    script_path = repo / "device/a52sxq/bt_apex_fix/bin/a52sxq-bt-apex-fix.sh"
+    rc_path = repo / "device/a52sxq/bt_apex_fix/etc/init/init.a52sxq_bt.rc"
     script = script_path.read_text()
     rc = rc_path.read_text()
     assert "cat \"$src\" > \"$tmp\"" in script

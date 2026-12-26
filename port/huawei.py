@@ -14,10 +14,9 @@ from port.core import binary, fsops
 from port.core.context import PatchContext
 from port.core.framework import edit_framework
 from port.core.properties import SettingsProp
-from port import xiaomi
+from port import hardware, xiaomi
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HYPEROS_ASSETS_DIR = os.path.join(REPO_ROOT, "device", "a52sxq", "hyperos")
 ARM32_VENDOR_HAL_DIR = os.path.join(
     REPO_ROOT, "a52sxq_stock", "arm32_vendor_hal"
 )
@@ -1560,22 +1559,7 @@ def apply_magicos_a52sxq_patches(
 
     system_ext = ctx.partition_dirs.get("system_ext")
     if system_ext:
-        for relative, mode in (
-            (os.path.join("etc", "init", "init.a52sxq_bt.rc"), 0o644),
-            (os.path.join("bin", "a52sxq-bt-apex-fix.sh"), 0o755),
-        ):
-            source = os.path.join(
-                HYPEROS_ASSETS_DIR, "system_ext", relative
-            )
-            if not os.path.isfile(source):
-                continue
-            target = os.path.join(system_ext, relative)
-            fsops.copy_file(source, target)
-            if permissive:
-                fsops.sub_lines(
-                    target, r"u:r:a52sxq_init:s0", r"u:r:su:s0"
-                )
-            os.chmod(target, mode)
+        hardware.install_a52sxq_bt_apex_fix(system_ext, permissive)
         ctx.log("Installed MagicOS Bluetooth APEX boot fix")
 
     if not permissive:

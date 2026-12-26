@@ -3434,7 +3434,7 @@ def test_a52sxq_sense_smali_staging_compatibility():
     if not (Path(__file__).resolve().parents[1] / "a52sxq_stock").is_dir():
         pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
-    sense_root = repo / "device/a52sxq/face/sense_smali"
+    sense_root = repo / "device/a52sxq/coloros/face/sense_smali"
 
     provider = (
         sense_root
@@ -4315,7 +4315,7 @@ def test_a52sxq_face_enroll_redirect():
         pytest.skip("a52sxq_stock not present")
     repo = Path(__file__).resolve().parents[1]
     utils = (
-        repo / "device/a52sxq/face/sense_smali/com/android/server/biometrics"
+        repo / "device/a52sxq/coloros/face/sense_smali/com/android/server/biometrics"
         "/sensors/face/sense/SenseUtils.smali"
     ).read_text()
 
@@ -5172,7 +5172,7 @@ def test_a52sxq_face_clear_and_remove_patch(tmp_path):
     # Verify self-healing migration when --reuse-cache still has the legacy v0/v1 loop injection.
     orig_hc = (
         Path(__file__).resolve().parents[1]
-        / "device/a52sxq/face/sense_smali"
+        / "device/a52sxq/coloros/face/sense_smali"
         / "com"
         / "android"
         / "server"
