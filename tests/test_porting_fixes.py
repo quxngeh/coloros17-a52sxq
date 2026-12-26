@@ -6508,3 +6508,24 @@ def test_a52sxq_sim_reenable(tmp_path):
 
     # idempotent
     assert _patch_a52sxq_sim_reenable(str(tmp_path)) is False
+
+
+def test_hyperos_carrier_config_handles_hidden_api_flags(tmp_path):
+    from port import xiaomi
+
+    pkg = tmp_path / "smali" / "android" / "telephony"
+    pkg.mkdir(parents=True)
+    # apktool keeps the hidden-API flag, and clinit already has an int put of 1.
+    (pkg / "CarrierConfigManager.smali").write_text(
+        ".method static constructor blacklist <clinit>()V\n"
+        "    const/4 v2, 0x1\n\n"
+        "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+        "    return-void\n.end method\n"
+    )
+    (pkg / "CarrierConfigManager$ImsVoice.smali").write_text("")
+
+    assert xiaomi._edit_hyperos_carrier_config(str(tmp_path))
+    text = (pkg / "CarrierConfigManager.smali").read_text()
+    assert text.count('"carrier_ussd_method_int"') == 1
+    xiaomi._edit_hyperos_carrier_config(str(tmp_path))
+    assert (pkg / "CarrierConfigManager.smali").read_text() == text

@@ -665,18 +665,20 @@ def _edit_hyperos_carrier_config(out_dir: str) -> bool:
     changed = False
     with open(ccm, "r") as f:
         ccm_text = f.read()
-    clinit_marker = "    const/4 v2, 0x1\n\n    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V"
-    if clinit_marker not in ccm_text:
-        clinit_start = ccm_text.find(".method static constructor <clinit>()V")
-        if clinit_start != -1:
-            clinit_end = ccm_text.find("    return-void\n.end method", clinit_start)
+    inj_ccm = (
+        "    sget-object v0, Landroid/telephony/CarrierConfigManager;->sDefaults:Landroid/os/PersistableBundle;\n\n"
+        '    const-string v1, "carrier_ussd_method_int"\n\n'
+        "    const/4 v2, 0x1\n\n"
+        "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+    )
+    if inj_ccm not in ccm_text:
+        # apktool may emit hidden-API flags, e.g. "constructor blacklist <clinit>".
+        clinit = re.search(
+            r"^\.method static constructor [\w\- ]*<clinit>\(\)V$", ccm_text, re.M
+        )
+        if clinit:
+            clinit_end = ccm_text.find("    return-void\n.end method", clinit.start())
             if clinit_end != -1:
-                inj_ccm = (
-                    "    sget-object v0, Landroid/telephony/CarrierConfigManager;->sDefaults:Landroid/os/PersistableBundle;\n\n"
-                    '    const-string v1, "carrier_ussd_method_int"\n\n'
-                    "    const/4 v2, 0x1\n\n"
-                    "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
-                )
                 ccm_text = ccm_text[:clinit_end] + inj_ccm + ccm_text[clinit_end:]
                 with open(ccm, "w") as f:
                     f.write(ccm_text)
