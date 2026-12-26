@@ -7174,6 +7174,113 @@ _A52SXQ_FACE_SYNC_HELPER_SMALI = """.class public final Lcom/android/server/biom
 """
 
 
+_A52SXQ_FACE_WAS_USER_DETECTED_SMALI = """
+.method public wasUserDetected()Z
+    .locals 2
+
+    iget v0, p0, Lcom/android/server/biometrics/sensors/face/sense/FaceAuthenticationClient;->mLastAcquire:I
+
+    const/16 v1, 0xb
+
+    if-eq v0, v1, :cond_0
+
+    const/16 v1, 0x15
+
+    if-eq v0, v1, :cond_0
+
+    const/16 v1, 0x17
+
+    if-eq v0, v1, :cond_0
+
+    const/4 v0, 0x1
+
+    return v0
+
+    :cond_0
+    const/4 v0, 0x0
+
+    return v0
+.end method
+"""
+
+_A52SXQ_FACE_GET_MODALITY_SMALI = """
+.method protected getModality()I
+    .locals 1
+
+    const/4 v0, 0x4
+
+    return v0
+.end method
+"""
+
+
+def _adapt_a52sxq_face_sense_to_framework(out_dir: str) -> bool:
+    """Reconcile the AOSPA sense classes with the target services.jar.
+
+    A missing interface makes ART report the implementing class itself as
+    ClassNotFoundException, and a missing abstract method throws
+    AbstractMethodError on first use.
+    """
+    biometrics = os.path.join("com", "android", "server", "biometrics", "sensors")
+    sense = os.path.join(biometrics, "face", "sense")
+    changed = False
+
+    provider = _find_smali(out_dir, os.path.join(sense, "SenseProvider.smali"))
+    wrapper_iface = os.path.join(biometrics, "face", "IServiceProviderWrapper.smali")
+    if provider and not _find_smali(out_dir, wrapper_iface):
+        with open(provider, "r") as f:
+            text = f.read()
+        new_text = re.sub(
+            r"^\.implements Lcom/android/server/biometrics/sensors/face/"
+            r"IServiceProviderWrapper;\n",
+            "",
+            text,
+            flags=re.M,
+        )
+        new_text = re.sub(
+            r"^\.method public getServiceProviderWrapper\(\).*?^\.end method\n",
+            "",
+            new_text,
+            flags=re.M | re.S,
+        )
+        if new_text != text:
+            with open(provider, "w") as f:
+                f.write(new_text)
+            changed = True
+
+    for base_name, child_name, signature, method in (
+        (
+            "AuthenticationClient.smali",
+            "FaceAuthenticationClient.smali",
+            "wasUserDetected()Z",
+            _A52SXQ_FACE_WAS_USER_DETECTED_SMALI,
+        ),
+        (
+            "InternalCleanupClient.smali",
+            "FaceInternalCleanupClient.smali",
+            "getModality()I",
+            _A52SXQ_FACE_GET_MODALITY_SMALI,
+        ),
+    ):
+        base = _find_smali(out_dir, os.path.join(biometrics, base_name))
+        child = _find_smali(out_dir, os.path.join(sense, child_name))
+        if not base or not child:
+            continue
+        with open(base, "r") as f:
+            base_match, _ = _method_block(f.read(), signature)
+        if not base_match or " abstract " not in base_match.group(0).split("\n")[0]:
+            continue
+        with open(child, "r") as f:
+            text = f.read()
+        if _method_block(text, signature)[0]:
+            continue
+        with open(child, "w") as f:
+            f.write(text.rstrip() + "\n" + method)
+        changed = True
+
+    return changed
+
+
 def _patch_a52sxq_face_sense(out_dir: str) -> bool:
     stock_root = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -7210,6 +7317,8 @@ def _patch_a52sxq_face_sense(out_dir: str) -> bool:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copytree(source, target)
         changed = True
+
+    changed = _adapt_a52sxq_face_sense_to_framework(out_dir) or changed
 
     sense_provider = _find_smali(
         out_dir,

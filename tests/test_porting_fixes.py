@@ -3266,6 +3266,47 @@ def test_patch_a52sxq_face_sense(tmp_path):
     assert before == after
 
 
+@pytest.mark.parametrize("framework_has_wrapper", [False, True])
+def test_adapt_a52sxq_face_sense_to_framework(tmp_path, framework_has_wrapper):
+    from port.oplus import _adapt_a52sxq_face_sense_to_framework
+
+    pkg = "com/android/server/biometrics/sensors"
+    base = tmp_path / "smali" / pkg
+    sense = tmp_path / "smali_classes4" / pkg / "face" / "sense"
+    (base / "face").mkdir(parents=True)
+    sense.mkdir(parents=True)
+    (base / "AuthenticationClient.smali").write_text(
+        ".method public abstract wasUserDetected()Z\n.end method\n"
+    )
+    (base / "InternalCleanupClient.smali").write_text(
+        ".method protected abstract getModality()I\n.end method\n"
+    )
+    if framework_has_wrapper:
+        (base / "face" / "IServiceProviderWrapper.smali").write_text("")
+    provider = sense / "SenseProvider.smali"
+    provider.write_text(
+        ".implements Lcom/android/server/biometrics/sensors/face/IServiceProviderWrapper;\n"
+        ".implements Lcom/android/server/biometrics/sensors/face/ServiceProvider;\n"
+        "\n"
+        ".method public getServiceProviderWrapper()"
+        "Lcom/android/server/biometrics/sensors/face/IServiceProviderWrapper;\n"
+        "    return-object p0\n"
+        ".end method\n"
+    )
+    auth = sense / "FaceAuthenticationClient.smali"
+    auth.write_text(".field public mLastAcquire:I\n")
+    cleanup = sense / "FaceInternalCleanupClient.smali"
+    cleanup.write_text(".super Ljava/lang/Object;\n")
+
+    assert _adapt_a52sxq_face_sense_to_framework(str(tmp_path)) is True
+
+    assert ("IServiceProviderWrapper" in provider.read_text()) is framework_has_wrapper
+    assert "face/ServiceProvider;" in provider.read_text()
+    assert ".method public wasUserDetected()Z" in auth.read_text()
+    assert ".method protected getModality()I" in cleanup.read_text()
+    assert _adapt_a52sxq_face_sense_to_framework(str(tmp_path)) is False
+
+
 def test_a52sxq_face_sense_allowlist_entries():
     from port import oplus
 

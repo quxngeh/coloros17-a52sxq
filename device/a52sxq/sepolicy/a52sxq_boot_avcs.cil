@@ -248,6 +248,9 @@
 ; /sys/class/sec/tsp/input is a symlink; fod_pressed resolves to the
 ; i2c-25 touchscreen input node, labeled sysfs_power_writable.
 (allow system_server sysfs_power_writable (file (getattr open read)))
+(allow system_server default_android_hwservice (hwservice_manager (find)))
+(allow system_server system_font_fallback_file (lnk_file (read)))
+(allow system_server vendor_audio_prop (file (getattr map open read)))
 (allow system_server system_user_mode_emulation_prop (file (getattr map open read)))
 (allow system_server vendor_bluetooth_prop (file (getattr map open read)))
 (allow system_server vendor_hal_perf2_service (service_manager (find)))
