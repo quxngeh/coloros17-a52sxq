@@ -475,44 +475,6 @@ def _edit_hyperos_qti_ims_ext(out_dir: str) -> bool:
     return True
 
 
-def _edit_hyperos_fiveg_nsa(out_dir: str) -> bool:
-    """Lets Qualcomm devices (a52sxq) fall through to ServiceState.getNrState()
-    in MiuiMobileIconInteractorImpl$fiveGConnected$3 so NSA 5G displays 5G
-    instead of 4G+ when QTI ExtTelephonyManager returns mNrIconType=-1."""
-    target_path = hardware._find_smali(
-        out_dir,
-        os.path.join(
-            "com",
-            "android",
-            "systemui",
-            "statusbar",
-            "pipeline",
-            "mobile",
-            "domain",
-            "interactor",
-            "MiuiMobileIconInteractorImpl$fiveGConnected$3.smali",
-        ),
-    )
-    if not target_path:
-        return False
-    with open(target_path, "r") as f:
-        text = f.read()
-    gate_re = re.compile(
-        r"    sget-boolean v9, Lcom/miui/utils/configs/MiuiConfigs;->IS_MEDIATEK:Z\n+"
-        r"    if-nez v9, :cond_c\n+"
-        r"    sget-boolean v9, Lcom/miui/utils/configs/MiuiConfigs;->IS_XRING:Z\n+"
-        r"    if-nez v9, :cond_c\n+"
-        r"    goto :goto_7\n+",
-        re.M,
-    )
-    new_text, count = gate_re.subn("", text, count=1)
-    if not count:
-        return False
-    with open(target_path, "w") as f:
-        f.write(new_text)
-    return True
-
-
 _HYPEROS_FP_EXT_SMALI = """.class public Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;
 .super Ljava/lang/Object;
 .source "FingerprintServiceProviderExtImpl.java"

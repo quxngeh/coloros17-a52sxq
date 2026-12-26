@@ -1,16 +1,11 @@
 import glob
-import xml.etree.ElementTree as ET
-import io
 import os
 import re
-import shutil
 import struct
 import tempfile
 import zipfile
-from collections.abc import Iterable
 
 from port.core import fsops
-from port.fs import unpack_filesystem
 from port.fs.ext4 import Ext4Error, Ext4Filesystem
 
 from port.core.binary import hexpatch, patch_elf_symbol, _elf64_symbol_file_offset
@@ -1324,60 +1319,6 @@ def _remove_icharger_log_spam(text: str) -> tuple[str, bool]:
     ), True
 
 
-def _patch_battery_service_feature(out_dir: str, log) -> bool:
-    target = _find_smali(
-        out_dir,
-        os.path.join(
-            "com",
-            "android",
-            "server",
-            "oplus",
-            "battery",
-            "OplusBatteryServiceFeature.smali",
-        ),
-    ) or _find_smali(out_dir, "OplusBatteryServiceFeature.smali")
-    if not target:
-        log(
-            "OplusBatteryServiceFeature.smali not found; skipping battery feature patch"
-        )
-        return False
-
-    with open(target, "r") as f:
-        text = f.read()
-    original = text
-
-    body = "    .locals 1\n\n    const/4 v0, 0x0\n\n    return v0"
-    text, did = _replace_method_body(text, "ensureConnect()Z", body)
-    if not did:
-        log("ensureConnect()Z not found in OplusBatteryServiceFeature")
-
-    for method in (
-        "getPsyBatteryNotify",
-        "getPsyUsbStatus",
-        "getBattShortIcOtpStatus",
-        "getPsyOtgOnline",
-        "getBmsHeatingStatus",
-    ):
-        text, did = _replace_constants_in_method(text, method, "-0x1", "0x0")
-        if not did:
-            log(f"{method} fallback not found in OplusBatteryServiceFeature")
-    text, did = _replace_constants_in_method(
-        text, "getPsyBatteryShortStatus", "-0x1", "0x1"
-    )
-    if not did:
-        log(
-            "getPsyBatteryShortStatus fallback not found in OplusBatteryServiceFeature"
-        )
-
-    text, _ = _remove_icharger_log_spam(text)
-
-    if text != original:
-        with open(target, "w") as f:
-            f.write(text)
-        return True
-    return False
-
-
 def _insert_battery_patch_call(
     block: str, class_type: str
 ) -> tuple[str, bool]:
@@ -1417,101 +1358,6 @@ def _insert_battery_patch_call(
         ], True
 
     return block, False
-
-
-def _patch_oplus_battery_service(out_dir: str, log=print) -> bool:
-    changed = _patch_battery_service_feature(out_dir, log)
-
-    target = _find_smali(
-        out_dir,
-        os.path.join(
-            "com",
-            "android",
-            "server",
-            "oplus",
-            "battery",
-            "OplusBatteryService.smali",
-        ),
-    ) or _find_smali(out_dir, "OplusBatteryService.smali")
-    if not target:
-        log(
-            "OplusBatteryService.smali not found; skipping battery state patch"
-        )
-        return changed
-
-    with open(target, "r") as f:
-        text = f.read()
-    original = text
-
-    class_match = re.search(r"^\.class [^\n]* (L[^\s;]+;)", text, re.M)
-    if not class_match:
-        log("Could not determine OplusBatteryService class type")
-        return changed
-    class_type = class_match.group(1)
-
-    field_defaults = {
-        "mBatteryNotifyCode": "I",
-        "mChargerVoltage": "I",
-        "mChargeFastCharger": "Z",
-        "mChargerTechnology": "I",
-        "mFastChgType": "I",
-        "mChargeWattage": "I",
-        "mCPAChargeWattage": "I",
-        "mPPSChgIng": "Z",
-        "mPPSChgPowerWattage": "I",
-    }
-    missing = [
-        name
-        for name in field_defaults
-        if not re.search(rf"^\.field [^\n]*{re.escape(name)}:", text, re.M)
-    ]
-    if missing:
-        log(
-            "OplusBatteryService fields missing; skipping state patch: "
-            + ", ".join(missing)
-        )
-        return changed
-    fields = {
-        name: _smali_field_type(text, name, default)
-        for name, default in field_defaults.items()
-    }
-
-    signature = "processAdditionalValuesLocked(IIII)V"
-    match, _ = _method_block(text, signature)
-    if not match:
-        log(
-            "processAdditionalValuesLocked(IIII)V not found in OplusBatteryService"
-        )
-        return changed
-
-    if "mysticPatchBatteryStateLocked" not in text:
-        helpers = _battery_helpers_smali(class_type, fields)
-        end = text.rfind(".end class")
-        if end != -1:
-            text = (
-                text[:end]
-                + helpers
-                + "\n.end class"
-                + text[end + len(".end class") :]
-            )
-        else:
-            text = text.rstrip() + "\n" + helpers
-
-    if "mysticPatchBatteryStateLocked" not in match.group(0):
-        block = match.group(0)
-        new_block, inserted = _insert_battery_patch_call(block, class_type)
-        if not inserted:
-            log(
-                "processAdditionalValuesLocked has no battery patch insertion point"
-            )
-        else:
-            text = text[: match.start()] + new_block + text[match.end() :]
-
-    if text != original:
-        with open(target, "w") as f:
-            f.write(text)
-        changed = True
-    return changed
 
 
 def _patch_nfc_crash(ctx: PatchContext) -> None:

@@ -37,10 +37,6 @@ def archive_files(archive):
     return [archive] if os.path.exists(archive) else parts_for(archive)
 
 
-def archive_size(archive):
-    return sum(os.path.getsize(f) for f in archive_files(archive))
-
-
 def archive_mtime(archive):
     files = archive_files(archive)
     return min(os.path.getmtime(f) for f in files) if files else 0
@@ -150,21 +146,6 @@ def find_packed(root):
             if archive not in seen:
                 seen.add(archive)
                 yield archive
-
-
-def find_oversized(root, threshold=THRESHOLD):
-    for r, d, files in os.walk(root):
-        for f in files:
-            if is_packed(f):
-                continue
-            p = os.path.join(r, f)
-            if os.path.islink(p):
-                continue
-            try:
-                if os.path.getsize(p) >= threshold:
-                    yield p
-            except OSError:
-                pass
 
 
 def ensure_extracted(root, log=None):
