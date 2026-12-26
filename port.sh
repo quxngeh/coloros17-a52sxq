@@ -8,6 +8,7 @@ usage() {
     cat <<USAGE
 Usage: ./port.sh <firmware.zip|dir> [output_twrp.zip] [options]
        ./port.sh --repack <old_port.zip> <output_twrp.zip> [--bundle <dir>|--no-bundle]
+       ./port.sh --delta <old.zip|dir> <new.zip|dir> <output_delta.zip>
 
 Options:
   --fs erofs|ext4     system.img filesystem (default: erofs)
@@ -34,6 +35,7 @@ WORK_DIR="./tmp/a52sxq_port"
 EXTRA_ARGS=()
 POSITIONAL=()
 REPACK=""
+DELTA=""
 SKIP_BUNDLE_FETCH=0
 
 while [ $# -gt 0 ]; do
@@ -61,6 +63,10 @@ while [ $# -gt 0 ]; do
             REPACK="$2"; shift 2 ;;
         --repack=*)
             REPACK="${1#*=}"; shift ;;
+        --delta)
+            DELTA="$2"; shift 2 ;;
+        --delta=*)
+            DELTA="${1#*=}"; shift ;;
         --adb-pubkey)
             EXTRA_ARGS+=(--adb-pubkey "$2"); shift 2 ;;
         --adb-pubkey=*)
@@ -73,6 +79,21 @@ while [ $# -gt 0 ]; do
             POSITIONAL+=("$1"); shift ;;
     esac
 done
+
+if [ -n "$DELTA" ]; then
+    if [ ! -e "$DELTA" ] || [ "${#POSITIONAL[@]}" -ne 2 ]; then
+        usage
+        exit 1
+    fi
+    if [ -x "$SCRIPT_DIR/.venv/bin/python" ]; then
+        PYTHON="$SCRIPT_DIR/.venv/bin/python"
+    else
+        PYTHON="$(command -v python3)"
+    fi
+    cd "$SCRIPT_DIR"
+    exec "$PYTHON" -m port.cli --delta-from "$DELTA" "${POSITIONAL[0]}" "${POSITIONAL[1]}" \
+        --work-dir "$WORK_DIR"
+fi
 
 if [ -n "$REPACK" ]; then
     if [ ! -f "$REPACK" ] || [ "${#POSITIONAL[@]}" -ne 1 ]; then

@@ -1706,6 +1706,221 @@ def build_twrp_zip(
     return output_zip
 
 
+def render_delta_update_binary(patches: list[dict]) -> str:
+    """Renders a POSIX sh TWRP update-binary that applies xdelta3 patches
+    to mapped dynamic partitions (system / product)."""
+    blocks = []
+    for p in patches:
+        part = p["name"]
+        old_size = p["old_size"]
+        new_size = p["new_size"]
+        old_sha = p["old_sha256"]
+        new_sha = p["new_sha256"]
+        mount_extra = "umount /system_root 2>/dev/null\n" if part == "system" else ""
+        blocks.append(
+            f"""ui_print "Patching {part}..."
+{mount_extra}umount /{part} 2>/dev/null
+$LPTOOLS map {part} 2>/dev/null || true
+DEV=/dev/block/mapper/{part}
+[ -b "$DEV" ] || abort "$DEV not found"
+CUR_SUM=$(head -c {old_size} "$DEV" 2>/dev/null | sha256sum | cut -d' ' -f1)
+if [ "$CUR_SUM" = "{new_sha}" ]; then
+  ui_print "{part} is already at target version, skipping."
+else
+  [ "$CUR_SUM" = "{old_sha}" ] || abort "{part} base mismatch (expected {old_sha}, got $CUR_SUM)"
+  OUT_IMG="$STAGE_DIR/delta_{part}.img"
+  rm -f "$OUT_IMG"
+  unzip -p "$ZIPFILE" deltas/{part}.xdelta | "$XDELTA3" -d -f -s "$DEV" - "$OUT_IMG" || abort "xdelta3 failed for {part}"
+  NEW_SUM=$(sha256sum "$OUT_IMG" | cut -d' ' -f1)
+  [ "$NEW_SUM" = "{new_sha}" ] || abort "{part} patched SHA-256 mismatch"
+  $LPTOOLS unmap {part} 2>/dev/null
+  $LPTOOLS resize {part} {new_size} || abort "lptools resize {part} failed"
+  $LPTOOLS map {part} || abort "lptools map {part} failed"
+  [ -b "$DEV" ] || abort "$DEV missing after map"
+  ui_print "Writing {part}..."
+  dd if="$OUT_IMG" of="$DEV" bs=4M conv=fsync 2>/dev/null || abort "{part} write failed"
+  rm -f "$OUT_IMG"
+fi
+"""
+        )
+
+    patch_script = "".join(blocks)
+    clear_dalvik = (
+        'if [ -d /data/dalvik-cache ]; then\n  rm -rf /data/dalvik-cache/*\nfi\n'
+        if any(p["name"] == "system" for p in patches)
+        else ""
+    )
+    return f"""#!/sbin/sh
+# ColorOS 17 -> a52sxq TWRP xdelta3 delta updater
+OUTFD=$2
+ZIPFILE=$3
+
+ui_print() {{
+  echo "ui_print $1" > /proc/self/fd/$OUTFD
+  echo "ui_print" > /proc/self/fd/$OUTFD
+}}
+
+abort() {{
+  ui_print "ERROR: $1"
+  exit 1
+}}
+
+ui_print "========================================"
+ui_print "  ColorOS 17 a52sxq Delta Patcher"
+ui_print "========================================"
+
+if [ ! -f /tmp/a52sxq_skip_assert ]; then
+  DEVICE="$(getprop ro.product.device)$(getprop ro.product.vendor.device)$(getprop ro.product.model)"
+  case "$DEVICE" in
+    *a52sxq*|*a52xq*|*SM-A528B*|*SM-A528*) ;;
+    *) abort "This package is only for Samsung Galaxy A52s 5G (a52sxq / SM-A528B); found: $DEVICE" ;;
+  esac
+fi
+
+LPTOOLS=$(command -v lptools || true)
+[ -n "$LPTOOLS" ] || abort "lptools not found in recovery"
+
+XDELTA3=/tmp/xdelta3
+unzip -p "$ZIPFILE" bin/xdelta3 > "$XDELTA3" || abort "failed to extract xdelta3"
+chmod 0755 "$XDELTA3"
+
+if [ -d /data/local/tmp ] || mount /data 2>/dev/null; then
+  mkdir -p /data/local/tmp
+  STAGE_DIR=/data/local/tmp
+else
+  STAGE_DIR=/tmp
+fi
+
+{patch_script}{clear_dalvik}rm -f "$XDELTA3"
+ui_print "Done! Reboot when ready."
+exit 0
+"""
+
+
+def _resolve_delta_images(source: str, extract_dir: str, log=default_log) -> dict[str, str]:
+    """Returns {part: img_path} for system/product from a port zip or dir."""
+    imgs: dict[str, str] = {}
+    if os.path.isdir(source):
+        for part in ("system", "product"):
+            p = os.path.join(source, f"{part}.img")
+            if os.path.isfile(p):
+                imgs[part] = p
+        return imgs
+    if os.path.isfile(source) and zipfile.is_zipfile(source):
+        os.makedirs(extract_dir, exist_ok=True)
+        with zipfile.ZipFile(source, "r") as z:
+            names = set(z.namelist())
+            for part in ("system", "product"):
+                entry = f"images/{part}.img"
+                if entry in names:
+                    out_p = os.path.join(extract_dir, f"{part}.img")
+                    log(f"Extracting {entry} from {os.path.basename(source)}...")
+                    with z.open(entry) as src, open(out_p, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+                    imgs[part] = out_p
+        return imgs
+    raise FileNotFoundError(f"Delta source not found or invalid: {source}")
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(4 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_delta_twrp_zip(
+    old_source: str,
+    new_source: str,
+    output_zip: str,
+    work_dir: str,
+    log=default_log,
+) -> str:
+    """Creates a TWRP-flashable xdelta3 delta zip between old_source and new_source."""
+    xdelta_host = shutil.which("xdelta3") or "/opt/homebrew/bin/xdelta3"
+    if not (os.path.isfile(xdelta_host) and os.access(xdelta_host, os.X_OK)):
+        raise RuntimeError("xdelta3 not found on host (brew install xdelta)")
+    xdelta_target = os.path.join(
+        REPO_ROOT, "prebuilts", "bin", "Linux", "aarch64", "xdelta3"
+    )
+    if not os.path.isfile(xdelta_target):
+        raise FileNotFoundError(f"Missing target xdelta3 binary: {xdelta_target}")
+
+    shutil.rmtree(work_dir, ignore_errors=True)
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        old_imgs = _resolve_delta_images(
+            old_source, os.path.join(work_dir, "old"), log=log
+        )
+        new_imgs = _resolve_delta_images(
+            new_source, os.path.join(work_dir, "new"), log=log
+        )
+        patches: list[dict] = []
+        for part in ("system", "product"):
+            if part not in old_imgs or part not in new_imgs:
+                continue
+            old_p, new_p = old_imgs[part], new_imgs[part]
+            old_sha = _sha256_file(old_p)
+            new_sha = _sha256_file(new_p)
+            if old_sha == new_sha:
+                log(f"{part}.img unchanged, skipping")
+                continue
+            delta_p = os.path.join(work_dir, f"{part}.xdelta")
+            log(f"Generating xdelta3 patch for {part}.img...")
+            res = subprocess.run(
+                [xdelta_host, "-e", "-f", "-s", old_p, new_p, delta_p],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"xdelta3 failed for {part}: {res.stderr.strip()}"
+                )
+            patches.append(
+                {
+                    "name": part,
+                    "old_size": os.path.getsize(old_p),
+                    "new_size": os.path.getsize(new_p),
+                    "old_sha256": old_sha,
+                    "new_sha256": new_sha,
+                    "delta_path": delta_p,
+                }
+            )
+        if not patches:
+            raise RuntimeError("No changed partitions found between old and new")
+
+        update_binary = render_delta_update_binary(patches).encode("utf-8")
+        updater_script = "# Dummy file; flasher logic is in update-binary\n"
+        os.makedirs(os.path.dirname(os.path.abspath(output_zip)), exist_ok=True)
+        with zipfile.ZipFile(
+            output_zip, "w", allowZip64=True, compresslevel=ZIP_DEFLATE_LEVEL
+        ) as z:
+            z.writestr(
+                "META-INF/com/google/android/updater-script",
+                updater_script,
+                compress_type=zipfile.ZIP_STORED,
+            )
+            bi = zipfile.ZipInfo("META-INF/com/google/android/update-binary")
+            bi.external_attr = 0o755 << 16
+            z.writestr(bi, update_binary, compress_type=zipfile.ZIP_DEFLATED)
+            xi = zipfile.ZipInfo("bin/xdelta3")
+            xi.external_attr = 0o755 << 16
+            with open(xdelta_target, "rb") as xf:
+                z.writestr(xi, xf.read(), compress_type=zipfile.ZIP_DEFLATED)
+            for p in patches:
+                z.write(
+                    p["delta_path"],
+                    f"deltas/{p['name']}.xdelta",
+                    compress_type=zipfile.ZIP_STORED,
+                )
+        size_mb = round(os.path.getsize(output_zip) / (1024 * 1024), 1)
+        log(f"Created delta zip {output_zip} ({size_mb} MB)")
+        return output_zip
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Direct ColorOS 17 firmware-to-TWRP port for a52sxq"
@@ -1720,6 +1935,13 @@ def main(argv=None) -> int:
         help="reuse system.img/product.img from an existing port zip and "
         "only regenerate the installer + bundled images (no extract/patch); "
         "positional argument is then just the output zip",
+    )
+    parser.add_argument(
+        "--delta-from",
+        default=None,
+        metavar="OLD",
+        help="create a TWRP xdelta3 delta zip from OLD (port zip or images dir) "
+        "to firmware (new port zip or images dir); output is the second positional",
     )
     parser.add_argument(
         "output",
@@ -1811,6 +2033,16 @@ def main(argv=None) -> int:
             f"Bundling partition images from {args.bundle} (kernel {kernel_label})"
         )
 
+    if args.delta_from:
+        if not args.firmware or not args.output:
+            parser.error("--delta-from needs <new_zip_or_dir> and <output_delta.zip>")
+        build_delta_twrp_zip(
+            args.delta_from,
+            args.firmware,
+            args.output,
+            os.path.join(args.work_dir, "delta"),
+        )
+        return 0
     if args.repack_from:
         # Positionals are "firmware output"; in repack mode only an output
         # path is given, which argparse puts in `firmware`.
