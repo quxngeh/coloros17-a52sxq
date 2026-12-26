@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port for Samsung Galaxy A52s 5G (a52sxq).
+# Direct ColorOS / HyperOS / MagicOS / OriginOS firmware-to-TWRP port for Samsung Galaxy A52s 5G (a52sxq).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

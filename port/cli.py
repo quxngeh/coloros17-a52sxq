@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port pipeline for Samsung Galaxy A52s 5G
+Direct ColorOS / HyperOS / MagicOS / OriginOS firmware-to-TWRP port pipeline for Samsung Galaxy A52s 5G
 (SM-A528B / a52sxq). Bypasses the generic GSI build flow: no Phh/Treble
 bloat, no laurel_sprout patches, no avbtool signing — only the MysticGSI +
 a52sxq patches verified on-device.
@@ -2299,7 +2299,7 @@ def build_delta_twrp_zip(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port for a52sxq"
+        description="Direct ColorOS / HyperOS / MagicOS / OriginOS firmware-to-TWRP port for a52sxq"
     )
     parser.add_argument(
         "firmware", nargs="?", help="firmware zip or extracted directory"
