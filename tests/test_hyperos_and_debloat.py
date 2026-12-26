@@ -13,6 +13,15 @@ from port.core.vendors import VENDORS, detect_rom_type
 from port import debloat, xiaomi
 
 
+def patch_both(monkeypatch, name, value):
+    """Patches a function that oplus.py imports from port/hardware.py."""
+    from port import hardware, oplus
+
+    for module in (oplus, hardware):
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, value)
+
+
 def make_ctx(parts, tmp_path, rom_type="auto"):
     return PatchContext(
         partition_dirs={k: str(v) for k, v in parts.items()},
@@ -569,7 +578,7 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
     ):
         monkeypatch.setattr(pipeline, name, lambda ctx: None)
     calls = []
-    monkeypatch.setattr(oplus, "patch", lambda ctx: calls.append("oplus.patch"))
+    patch_both(monkeypatch, "patch", lambda ctx: calls.append("oplus.patch"))
     for name in (
         "_patch_a52sxq_libui_fod_usage",
         "_patch_bluetooth_ldac",
@@ -580,7 +589,7 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
         "_patch_a52sxq_usb_init",
         "_patch_a52sxq_carrier_config",
     ):
-        monkeypatch.setattr(oplus, name, lambda ctx, **kwargs: None)
+        patch_both(monkeypatch, name, lambda ctx, **kwargs: None)
 
     work = tmp_path / "work"
     work.mkdir()
@@ -725,8 +734,8 @@ def test_prepare_a52sxq_bpf_compat_capex_libnetd_variants(
             extracted[rel_path] = str(target)
         return extracted
 
-    monkeypatch.setattr(
-        oplus, "_extract_files_from_apex_payload", fake_extract_files
+    patch_both(
+        monkeypatch, "_extract_files_from_apex_payload", fake_extract_files
     )
     messages = []
     ctx = PatchContext(

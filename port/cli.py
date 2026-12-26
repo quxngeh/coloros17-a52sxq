@@ -444,7 +444,7 @@ def apply_a52sxq_patches(
     if release and (adb_pubkey or permissive):
         raise ValueError("--release cannot be combined with --adb-pubkey or --permissive")
     from port.core.context import PatchContext
-    from port import oplus
+    from port import hardware, oplus
 
     stage = os.path.join(work_dir, "stage")
     shutil.rmtree(stage, ignore_errors=True)
@@ -599,7 +599,7 @@ def apply_a52sxq_patches(
     pipeline.detect_64bit_only(ctx)
     if ctx.rom_type not in (*HONOR_ROM_TYPES, "originos"):
         # Honor and vivo install their own 32-bit runtime.
-        oplus._install_arm32_vendor_hal(ctx)
+        hardware._install_arm32_vendor_hal(ctx)
     pipeline.determine_treble_compatibility(ctx)
     pipeline.clean_build_props(ctx)
     pipeline.strip_reboot_on_failure(ctx)
@@ -650,41 +650,41 @@ def apply_a52sxq_patches(
 
         xiaomi.patch(ctx)
         xiaomi.patch_frameworks(ctx)
-        oplus._patch_a52sxq_libui_fod_usage(ctx)
-        oplus._patch_bluetooth_ldac(ctx)
-        oplus._prepare_a52sxq_bpf_compat(ctx)
-        oplus._ensure_zygote_and_mediaserver(ctx)
-        oplus._ensure_llndk_camera_metadata(ctx)
-        oplus._install_a52sxq_ims_and_nfc(ctx)
-        oplus._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
-        oplus._install_a52sxq_face_unlock(ctx)
-        oplus._install_a52sxq_dolby_c2(ctx)
-        oplus._install_a52sxq_dolby(ctx)
-        oplus._patch_a52sxq_usb_init(ctx)
-        oplus._patch_a52sxq_carrier_config(ctx)
+        hardware._patch_a52sxq_libui_fod_usage(ctx)
+        hardware._patch_bluetooth_ldac(ctx)
+        hardware._prepare_a52sxq_bpf_compat(ctx)
+        hardware._ensure_zygote_and_mediaserver(ctx)
+        hardware._ensure_llndk_camera_metadata(ctx)
+        hardware._install_a52sxq_ims_and_nfc(ctx)
+        hardware._patch_a52sxq_imsmedia_aaudio_timeout(ctx)
+        hardware._install_a52sxq_face_unlock(ctx)
+        hardware._install_a52sxq_dolby_c2(ctx)
+        hardware._install_a52sxq_dolby(ctx)
+        hardware._patch_a52sxq_usb_init(ctx)
+        hardware._patch_a52sxq_carrier_config(ctx)
         xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=permissive)
     elif ctx.rom_type in HONOR_ROM_TYPES:
         from port import huawei, xiaomi
 
         huawei.patch(ctx)
         xiaomi.patch_frameworks(ctx)
-        oplus._patch_a52sxq_libui_fod_usage(ctx)
-        oplus._patch_bluetooth_ldac(ctx)
-        oplus._prepare_a52sxq_bpf_compat(ctx)
-        oplus._ensure_zygote_and_mediaserver(ctx)
-        oplus._ensure_llndk_camera_metadata(ctx)
-        oplus._install_a52sxq_ims_and_nfc(ctx)
-        oplus._patch_a52sxq_usb_init(ctx)
-        oplus._patch_a52sxq_carrier_config(ctx)
+        hardware._patch_a52sxq_libui_fod_usage(ctx)
+        hardware._patch_bluetooth_ldac(ctx)
+        hardware._prepare_a52sxq_bpf_compat(ctx)
+        hardware._ensure_zygote_and_mediaserver(ctx)
+        hardware._ensure_llndk_camera_metadata(ctx)
+        hardware._install_a52sxq_ims_and_nfc(ctx)
+        hardware._patch_a52sxq_usb_init(ctx)
+        hardware._patch_a52sxq_carrier_config(ctx)
         huawei.apply_magicos_a52sxq_patches(ctx, permissive=permissive)
     elif ctx.rom_type == "originos":
         from port import vivo
 
         pipeline.detect_64bit_only(ctx)
         vivo.patch(ctx, firmware_path=firmware_path)
-        oplus._prepare_a52sxq_bpf_compat(ctx)
-        oplus._ensure_zygote_and_mediaserver(ctx)
-        oplus._patch_a52sxq_usb_init(ctx)
+        hardware._prepare_a52sxq_bpf_compat(ctx)
+        hardware._ensure_zygote_and_mediaserver(ctx)
+        hardware._patch_a52sxq_usb_init(ctx)
         vivo.apply_originos_a52sxq_patches(ctx, permissive=permissive)
     else:
         # oplus.patch merges every my_*/build.prop into system/system/build.prop

@@ -17,6 +17,15 @@ from port.core.context import PatchContext
 from port.core.vendors import detect_rom_type
 
 
+def patch_both(monkeypatch, name, value):
+    """Patches a function that oplus.py imports from port/hardware.py."""
+    from port import hardware, oplus
+
+    for module in (oplus, hardware):
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, value)
+
+
 def test_expand_alternation_rules():
     line = (
         "/(system|system_ext|system/system_ext)/bin/atlasservice "
@@ -337,7 +346,7 @@ def test_64bit_only_donor_gets_arm32_vendor_runtime(tmp_path, monkeypatch):
         image_files={},
         log=lambda _: None,
     )
-    monkeypatch.setattr(oplus, "ARM32_VENDOR_HAL_DIR", str(tmp_path / "helper"))
+    patch_both(monkeypatch, "ARM32_VENDOR_HAL_DIR", str(tmp_path / "helper"))
 
     # 32/64-bit donors are left alone
     assert oplus._install_arm32_vendor_hal(ctx) is False
@@ -352,8 +361,8 @@ def test_64bit_only_donor_gets_arm32_vendor_runtime(tmp_path, monkeypatch):
     with zipfile.ZipFile(src / "apex" / "com.android.runtime.apex", "w") as zf:
         zf.writestr("apex_payload.img", b"payload")
     contents = {"bin/linker64": "x"}
-    monkeypatch.setattr(
-        oplus, "_extract_files_from_apex_payload", lambda *_: contents
+    patch_both(
+        monkeypatch, "_extract_files_from_apex_payload", lambda *_: contents
     )
     with pytest.raises(RuntimeError, match="not a 32\\+64-bit runtime"):
         oplus._install_arm32_vendor_hal(ctx)
@@ -1897,7 +1906,7 @@ def test_optical_udfps_props_and_feature_xml(tmp_path):
 
 def test_udfps_mask_writer_is_argument_free():
     repo = Path(__file__).resolve().parents[1]
-    source = (repo / "port" / "oplus.py").read_text()
+    source = (repo / "port" / "hardware.py").read_text()
     start = source.index(".method private static writeMaskEnrollValue()V")
     end = source.index(".end method", start)
     method = source[start:end]
@@ -3169,7 +3178,7 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         "_fix_oplus_opex_avbkey",
         "_apply_a52sxq_device_info",
     ):
-        monkeypatch.setattr(oplus, name, lambda ctx, **_: None)
+        patch_both(monkeypatch, name, lambda ctx, **_: None)
 
     # record the boot-critical wiring without executing the real patchers
     from port.core import binary, pipeline
@@ -3200,19 +3209,19 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
         monkeypatch.setattr(
             pipeline, pipename, recorder("pipeline." + pipename)
         )
-    monkeypatch.setattr(oplus, "patch", recorder("oplus.patch"))
-    monkeypatch.setattr(
-        oplus, "_install_a52sxq_face_unlock", recorder("face_unlock")
+    patch_both(monkeypatch, "patch", recorder("oplus.patch"))
+    patch_both(
+        monkeypatch, "_install_a52sxq_face_unlock", recorder("face_unlock")
     )
-    monkeypatch.setattr(
-        oplus, "_install_a52sxq_vintf_manifest", recorder("vintf_manifest")
+    patch_both(
+        monkeypatch, "_install_a52sxq_vintf_manifest", recorder("vintf_manifest")
     )
-    monkeypatch.setattr(
-        oplus, "_patch_a52sxq_global_gms", recorder("global_gms")
+    patch_both(
+        monkeypatch, "_patch_a52sxq_global_gms", recorder("global_gms")
     )
-    monkeypatch.setattr(oplus, "_patch_a52sxq_usb_init", recorder("usb_init"))
-    monkeypatch.setattr(
-        oplus, "_patch_a52sxq_selinux_enforcing", recorder("selinux_enforcing")
+    patch_both(monkeypatch, "_patch_a52sxq_usb_init", recorder("usb_init"))
+    patch_both(
+        monkeypatch, "_patch_a52sxq_selinux_enforcing", recorder("selinux_enforcing")
     )
 
     partition_dirs = {}
@@ -5669,7 +5678,7 @@ def test_arm64_sret_stub_zeroes_through_x8(tmp_path, monkeypatch):
     struct.pack_into("<II", blob, 0, 0xD503245F, 0x14000003)  # bti c; b +12
     struct.pack_into("<I", blob, 0x10, 0xD503233F)  # paciasp
     lib.write_bytes(blob)
-    monkeypatch.setattr(oplus, "_elf64_symbol_file_offset", lambda data, name: 0)
+    patch_both(monkeypatch, "_elf64_symbol_file_offset", lambda data, name: 0)
 
     class _Ctx:
         def log(self, msg):
@@ -6616,8 +6625,8 @@ def test_install_a52sxq_dolby_c2(tmp_path, monkeypatch):
     from port import oplus
 
     _dolby_c2_fake_repo(tmp_path)
-    monkeypatch.setattr(
-        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    patch_both(
+        monkeypatch, "__file__", str(tmp_path / "port" / "oplus.py")
     )
 
     system_image = tmp_path / "system_image"
@@ -6735,8 +6744,8 @@ def test_install_a52sxq_dolby(tmp_path, monkeypatch):
     bridge = tmp_path / "modules" / "dolby" / "bridge"
     bridge.mkdir(parents=True)
     (bridge / "A52Dax.apk").write_bytes(b"apk-bytes")
-    monkeypatch.setattr(
-        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    patch_both(
+        monkeypatch, "__file__", str(tmp_path / "port" / "oplus.py")
     )
 
     system_image = tmp_path / "system_image"
@@ -6796,8 +6805,8 @@ def test_install_a52sxq_dolby(tmp_path, monkeypatch):
 def test_install_a52sxq_dolby_missing_sources(tmp_path, monkeypatch):
     from port import oplus
 
-    monkeypatch.setattr(
-        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    patch_both(
+        monkeypatch, "__file__", str(tmp_path / "port" / "oplus.py")
     )
     system_image = tmp_path / "system_image"
     (system_image / "system").mkdir(parents=True)
@@ -6815,8 +6824,8 @@ def test_install_a52sxq_dolby_c2_missing_source(tmp_path, monkeypatch):
     from port import oplus
 
     _dolby_c2_fake_repo(tmp_path)
-    monkeypatch.setattr(
-        oplus, "__file__", str(tmp_path / "port" / "oplus.py")
+    patch_both(
+        monkeypatch, "__file__", str(tmp_path / "port" / "oplus.py")
     )
     (tmp_path / "a52sxq_stock" / "dolby_c2" / "apex17"
      / "libcodec2_hidl@1.2.so").unlink()

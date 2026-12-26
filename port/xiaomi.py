@@ -12,7 +12,7 @@ import zipfile
 from port.core import fsops
 from port.core.context import PatchContext
 from port.core.framework import edit_framework
-from port import oplus
+from port import hardware
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HYPEROS_ASSETS_DIR = os.path.join(REPO_ROOT, "device", "a52sxq", "hyperos")
@@ -392,7 +392,7 @@ def _edit_hyperos_miui_services(out_dir: str) -> bool:
     """Stubs Xiaomi thermal_message sysfs reads that throw FileNotFoundException
     thousands of times on Samsung 5.4 kernels (no /sys/class/thermal/thermal_message)."""
     changed = False
-    thermal = oplus._find_smali(
+    thermal = hardware._find_smali(
         out_dir,
         os.path.join(
             "com",
@@ -422,7 +422,7 @@ def _edit_hyperos_miui_services(out_dir: str) -> bool:
                 f.write(new_text)
             changed = True
 
-    art = oplus._find_smali(
+    art = hardware._find_smali(
         out_dir,
         os.path.join(
             "com", "android", "server", "art", "policy", "dexopt", "ArtDexoptUtils.smali"
@@ -450,7 +450,7 @@ def _edit_hyperos_miui_services(out_dir: str) -> bool:
 def _edit_hyperos_qti_ims_ext(out_dir: str) -> bool:
     """Stops QtiImsExtConnector from retrying bindService every 500ms after
     org.codeaurora.ims is debloated in favor of com.android.imsstack."""
-    conn = oplus._find_smali(
+    conn = hardware._find_smali(
         out_dir,
         os.path.join("org", "codeaurora", "ims", "QtiImsExtConnector.smali"),
     )
@@ -479,7 +479,7 @@ def _edit_hyperos_fiveg_nsa(out_dir: str) -> bool:
     """Lets Qualcomm devices (a52sxq) fall through to ServiceState.getNrState()
     in MiuiMobileIconInteractorImpl$fiveGConnected$3 so NSA 5G displays 5G
     instead of 4G+ when QTI ExtTelephonyManager returns mNrIconType=-1."""
-    target_path = oplus._find_smali(
+    target_path = hardware._find_smali(
         out_dir,
         os.path.join(
             "com",
@@ -675,7 +675,7 @@ def _shade_spot_corners(helper: str) -> str:
 
 def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     """Install A52sxqUdfpsHelper + A52sxqFodWake into HyperOS FingerprintProvider."""
-    provider = oplus._find_smali(
+    provider = hardware._find_smali(
         out_dir,
         os.path.join(
             "com",
@@ -696,9 +696,9 @@ def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
         ("FingerprintServiceProviderExtImpl.smali", _HYPEROS_FP_EXT_SMALI),
         (
             "A52sxqUdfpsHelper.smali",
-            _shade_spot_corners(oplus._A52SXQ_UDFPS_HELPER_SMALI),
+            _shade_spot_corners(hardware._A52SXQ_UDFPS_HELPER_SMALI),
         ),
-        ("A52sxqUdfpsHelper$1.smali", oplus._A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI),
+        ("A52sxqUdfpsHelper$1.smali", hardware._A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI),
     ]
     fod_dir = os.path.join(REPO_ROOT, "modules", "fod_wake", "smali")
     wake_main = os.path.join(fod_dir, "A52sxqFodWake.smali")
@@ -776,7 +776,7 @@ def _hyperos_carrier_defaults() -> str:
 def _edit_hyperos_carrier_config(out_dir: str) -> bool:
     """Set a52sxq ImsStack defaults at the end of
     CarrierConfigManager.<clinit> in framework.jar, after it merges ImsVoice's."""
-    ccm = oplus._find_smali(
+    ccm = hardware._find_smali(
         out_dir,
         os.path.join("android", "telephony", "CarrierConfigManager.smali"),
     )
@@ -843,15 +843,15 @@ def patch_frameworks(ctx: PatchContext) -> None:
     if os.path.isfile(services_jar):
 
         def edit_services(out_dir: str) -> bool:
-            changed = oplus._patch_signature_permission_allowlist(out_dir)
-            changed = oplus._patch_shared_uid_allowlist(out_dir) or changed
+            changed = hardware._patch_signature_permission_allowlist(out_dir)
+            changed = hardware._patch_shared_uid_allowlist(out_dir) or changed
             changed = (
-                oplus._patch_a52sxq_face_sense(out_dir, stock_smali=True) or changed
+                hardware._patch_a52sxq_face_sense(out_dir, stock_smali=True) or changed
             )
             return _patch_hyperos_udfps_bridge(out_dir) or changed
 
         if edit_framework(services_jar, edit_services, no_debug_info=True):
-            oplus._remove_stale_profiles(services_jar)
+            hardware._remove_stale_profiles(services_jar)
             fsops.rmrf(os.path.join(framework_dir, "oat", "arm64", "services.*"))
             fsops.rmrf(os.path.join(framework_dir, "services.jar.fsv_meta"))
 
@@ -1279,7 +1279,7 @@ def _filtered_a52sxq_cil(ctx: PatchContext, stock_root: str | None) -> str:
     declared = _combined_cil_types(ctx, stock_root)
     prefix_lines = []
     allow_lines = []
-    for line in oplus._A52SXQ_ENFORCING_CIL.splitlines():
+    for line in hardware._A52SXQ_ENFORCING_CIL.splitlines():
         if line.startswith(("(type a52sxq_init)", "(roletype object_r a52sxq_init)")):
             prefix_lines.append(line)
         elif line.startswith("(typeattributeset domain (a52sxq_init))"):
@@ -1365,7 +1365,7 @@ def patch_selinux_enforcing(
         for seinfo, apk in signer_certs:
             if not os.path.isfile(apk):
                 continue
-            cert_hex = oplus._extract_apk_v2_cert_hex(apk)
+            cert_hex = hardware._extract_apk_v2_cert_hex(apk)
             if not cert_hex or cert_hex in mac:
                 continue
             block = (
