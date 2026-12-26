@@ -6534,3 +6534,22 @@ def test_hyperos_carrier_config_handles_hidden_api_flags(tmp_path):
         assert text.index(f'"{key}"') < text.index("return-void")
     assert text.index("return-void") < text.index(".array-data") < text.index(".end method")
     assert not xiaomi._edit_hyperos_carrier_config(str(tmp_path))
+
+
+def test_hyperos_qti_ims_ext_retry_removed_without_line_numbers(tmp_path):
+    from port import xiaomi
+
+    smali = tmp_path / "smali" / "org" / "codeaurora" / "ims" / "QtiImsExtConnector.smali"
+    smali.parent.mkdir(parents=True)
+    smali.write_text(
+        "    if-nez v1, :cond_0\n\n"
+        "    iget-object v1, p0, Lorg/codeaurora/ims/QtiImsExtConnector;->mConnectionRetryHandler:Landroid/os/Handler;\n\n"
+        "    const-wide/16 v4, 0x1f4\n\n"
+        "    invoke-virtual {v1, v3, v4, v5}, Landroid/os/Handler;->sendEmptyMessageDelayed(IJ)Z\n\n"
+        "    :cond_0\n    return-void\n"
+    )
+
+    assert xiaomi._edit_hyperos_qti_ims_ext(str(tmp_path))
+    text = smali.read_text()
+    assert "sendEmptyMessageDelayed" not in text
+    assert ":cond_0" in text

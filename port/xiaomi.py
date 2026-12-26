@@ -456,20 +456,18 @@ def _edit_hyperos_qti_ims_ext(out_dir: str) -> bool:
         return False
     with open(conn, "r") as f:
         text = f.read()
-    target = (
-        "    if-nez v1, :cond_0\n\n"
-        "    .line 119\n"
-        "    iget-object v1, p0, Lorg/codeaurora/ims/QtiImsExtConnector;->mConnectionRetryHandler:Landroid/os/Handler;\n\n"
-        "    const-wide/16 v4, 0x1f4\n\n"
-        "    invoke-virtual {v1, v3, v4, v5}, Landroid/os/Handler;->sendEmptyMessageDelayed(IJ)Z\n"
+    # .line directives are absent when decoded with --no-debug-info.
+    new_text, count = re.subn(
+        r"(    if-nez v1, :cond_\w+\n)(?:\s*\.line \d+)?\s*"
+        r"iget-object v1, p0, Lorg/codeaurora/ims/QtiImsExtConnector;->mConnectionRetryHandler:Landroid/os/Handler;\s*"
+        r"const-wide/16 v4, 0x1f4\s*"
+        r"invoke-virtual \{v1, v3, v4, v5\}, Landroid/os/Handler;->sendEmptyMessageDelayed\(IJ\)Z\n",
+        r"\1    return-void\n",
+        text,
+        count=1,
     )
-    if target not in text:
+    if not count:
         return False
-    new_text = text.replace(
-        target,
-        "    if-nez v1, :cond_0\n    return-void\n",
-        1,
-    )
     with open(conn, "w") as f:
         f.write(new_text)
     return True
