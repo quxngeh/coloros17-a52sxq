@@ -6586,3 +6586,12 @@ def test_hyperos_a52sxq_device_features_enable_tee_face_unlock(tmp_path):
     xiaomi._ensure_device_features_xml(Ctx())
     text = (features / "a52sxq.xml").read_text()
     assert '<bool name="support_tee_face_unlock">true</bool>' in text
+
+
+def test_hyperos_udfps_spot_corners_are_shaded():
+    from port import oplus, xiaomi
+
+    helper = xiaomi._shade_spot_corners(oplus._A52SXQ_UDFPS_HELPER_SMALI)
+    assert "->shadeSpotCorners(Landroid/graphics/Canvas;)V" in helper
+    assert ".method private static shadeSpotCorners" in helper
+    assert "shadeSpotCorners" not in oplus._A52SXQ_UDFPS_HELPER_SMALI

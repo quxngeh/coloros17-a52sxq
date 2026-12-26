@@ -634,6 +634,45 @@ def _inject_hyperos_fod_cleanup(aidl_dir: str) -> bool:
     return changed
 
 
+def _shade_spot_corners(helper: str) -> str:
+    """The kernel's FOD dim layer skips the whole 238px spot plane, so the
+    transparent corners around the circle glow at HBM brightness. Paint them
+    with the same dimming instead."""
+    cls = "Lcom/android/server/biometrics/sensors/fingerprint/aidl/A52sxqUdfpsHelper;"
+    clear = (
+        "    invoke-virtual {v0, v4, v3}, Landroid/graphics/Canvas;"
+        "->drawColor(ILandroid/graphics/PorterDuff$Mode;)V\n"
+    )
+    if clear not in helper:
+        raise RuntimeError("UDFPS spot clear call not found")
+    helper = helper.replace(
+        clear,
+        clear + f"\n    invoke-static {{v0}}, {cls}->shadeSpotCorners(Landroid/graphics/Canvas;)V\n",
+        1,
+    )
+    return helper + f"""
+.method private static shadeSpotCorners(Landroid/graphics/Canvas;)V
+    .locals 2
+
+    invoke-static {{}}, {cls}->computeDimAlpha()F
+
+    move-result v0
+
+    const/high16 v1, 0x437f0000    # 255.0f
+
+    mul-float/2addr v0, v1
+
+    float-to-int v0, v0
+
+    shl-int/lit8 v0, v0, 0x18
+
+    invoke-virtual {{p0, v0}}, Landroid/graphics/Canvas;->drawColor(I)V
+
+    return-void
+.end method
+"""
+
+
 def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     """Install A52sxqUdfpsHelper + A52sxqFodWake into HyperOS FingerprintProvider."""
     provider = oplus._find_smali(
@@ -655,7 +694,10 @@ def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     aidl_dir = os.path.dirname(provider)
     entries = [
         ("FingerprintServiceProviderExtImpl.smali", _HYPEROS_FP_EXT_SMALI),
-        ("A52sxqUdfpsHelper.smali", oplus._A52SXQ_UDFPS_HELPER_SMALI),
+        (
+            "A52sxqUdfpsHelper.smali",
+            _shade_spot_corners(oplus._A52SXQ_UDFPS_HELPER_SMALI),
+        ),
         ("A52sxqUdfpsHelper$1.smali", oplus._A52SXQ_UDFPS_HELPER_RUNNABLE_SMALI),
     ]
     fod_dir = os.path.join(REPO_ROOT, "modules", "fod_wake", "smali")
