@@ -20,6 +20,8 @@ def default_debloat_file(rom_type: str) -> str:
         name = "magicos"
     elif rom_type in ("hyperos", "miui"):
         name = "hyperos"
+    elif rom_type == "originos":
+        name = "originos"
     else:
         name = "coloros"
     return os.path.join(CONFIGS_DIR, f"debloat_{name}.txt")

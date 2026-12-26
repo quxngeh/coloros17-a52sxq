@@ -4,7 +4,7 @@ from typing import Literal
 
 from .context import PatchContext
 from .properties import SettingsProp
-from port import huawei, oplus, xiaomi
+from port import huawei, oplus, vivo, xiaomi
 
 HookName = Literal[
     "copy_vendor_files",
@@ -24,6 +24,7 @@ VENDORS: dict[str, ModuleType] = {
     "magicos": huawei,
     "harmonyos": huawei,
     "emui": huawei,
+    "originos": vivo,
 }
 
 
@@ -75,6 +76,17 @@ def detect_rom_type(ctx: PatchContext) -> None:
         "miui": "ro.miui.ui.version.name",
         "nothing": "ro.nothing.version.id",
     }
+    # PD2425 reports ro.vivo.os.name=Funtouch even though it is OriginOS 7;
+    # the display-id property is the reliable OriginOS discriminator.
+    if any(
+        prop
+        and (prop.get_value("ro.vivo.os.build.display.id") or "")
+        .casefold()
+        .startswith("originos")
+        for prop in props
+    ):
+        ctx.rom_type = "originos"
+        return
     # Some HyperOS firmware (e.g. OS4 global) sets ro.mi.os.* only in
     # mi_ext, while product still carries ro.miui.ui.version.name.
     vendor_props = (*props, ctx.partition_prop("mi_ext"))

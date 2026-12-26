@@ -110,3 +110,9 @@ def patch_init(ctx: PatchContext) -> None:
         "BF060071E8079F1A0801164A08010037E003162A",
         "BF060071E8079F1A0801164A1F2003D500008052",
     )
+    hexpatch(
+        ctx,
+        init_path,
+        "BF0600712001005436008052E003162A",
+        "BF0600711F2003D536008052E0031F2A",
+    )

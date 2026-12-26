@@ -91,6 +91,8 @@ A52SXQ_PARTITIONS = (
     "my_reserve",
 )
 
+ORIGINOS_PARTITIONS = ("system", "system_ext", "product")
+
 # ColorOS CN widget picker: Quick Glance hosts the launcher's Card Store
 # (Widgets button), and the Intelligent Service Framework renders its cards.
 # Kept by default; --no-cn-cards removes both.
@@ -133,15 +135,36 @@ class _PhaseTimer:
         self.t0 = now
 
 
+def target_partitions_for_firmware(firmware: str) -> tuple[str, ...]:
+    """Selects the minimal payload set for Vivo donor zips."""
+    if os.path.isdir(firmware):
+        return A52SXQ_PARTITIONS
+    try:
+        with zipfile.ZipFile(firmware) as archive:
+            if any(
+                name.startswith("oem_zip/") and name.endswith(".zip")
+                for name in archive.namelist()
+            ):
+                return ORIGINOS_PARTITIONS
+    except (OSError, zipfile.BadZipFile):
+        pass
+    return A52SXQ_PARTITIONS
+
+
 def extract_and_unpack(
-    firmware: str, work_dir: str, reuse_cache: bool = False, log=default_log
+    firmware: str,
+    work_dir: str,
+    reuse_cache: bool = False,
+    log=default_log,
+    partitions: Sequence[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Extracts A52SXQ_PARTITIONS from the firmware and unpacks them into
+    """Extracts partitions from the firmware and unpacks them into
     <work_dir>/unpacked/<part>/. With reuse_cache, skips extraction when
     the unpacked tree already exists. Returns (partition_dirs, labels_dir)."""
     import port
     from port.extractor import extract_firmware
 
+    partitions = tuple(partitions or target_partitions_for_firmware(firmware))
     raw_imgs = os.path.join(work_dir, "raw_imgs")
     unpacked_root = os.path.join(work_dir, "unpacked")
     labels_root = os.path.join(work_dir, "stock_labels")
@@ -158,7 +181,7 @@ def extract_and_unpack(
         os.makedirs(raw_imgs, exist_ok=True)
         if os.path.isdir(source):
             log(f"Using pre-extracted firmware images from {source}")
-            for name in A52SXQ_PARTITIONS:
+            for name in partitions:
                 for ext in (".img", ".img.ext4", ".img.erofs"):
                     candidate = os.path.join(source, name + ext)
                     if os.path.isfile(candidate):
@@ -171,7 +194,7 @@ def extract_and_unpack(
             rc = extract_firmware(
                 archive_path=source,
                 output_dir=raw_imgs,
-                target_partitions=list(A52SXQ_PARTITIONS),
+                target_partitions=list(partitions),
                 logger=log,
             )
             if rc != 0:
@@ -179,7 +202,7 @@ def extract_and_unpack(
 
         shutil.rmtree(labels_root, ignore_errors=True)
         os.makedirs(labels_root, exist_ok=True)
-        for name in A52SXQ_PARTITIONS:
+        for name in partitions:
             image = os.path.join(raw_imgs, name + ".img")
             if not os.path.isfile(image):
                 continue
@@ -202,7 +225,7 @@ def extract_and_unpack(
         shutil.rmtree(raw_imgs, ignore_errors=True)
 
     partition_dirs = {}
-    for name in A52SXQ_PARTITIONS:
+    for name in partitions:
         path = os.path.join(unpacked_root, name)
         if os.path.isdir(path):
             partition_dirs[name] = path
@@ -410,6 +433,7 @@ def apply_a52sxq_patches(
     extra_debloat: Sequence[str] | None = None,
     no_debloat: bool = False,
     log=default_log,
+    firmware_path: str | None = None,
 ) -> tuple[str, str]:
     """Assembles the direct a52sxq stage tree and applies only the verified
     MysticGSI + a52sxq patches. Returns (stage_system, stage_product).
@@ -651,6 +675,15 @@ def apply_a52sxq_patches(
         oplus._patch_a52sxq_usb_init(ctx)
         oplus._patch_a52sxq_carrier_config(ctx)
         huawei.apply_magicos_a52sxq_patches(ctx, permissive=permissive)
+    elif ctx.rom_type == "originos":
+        from port import vivo
+
+        pipeline.detect_64bit_only(ctx)
+        vivo.patch(ctx, firmware_path=firmware_path)
+        oplus._prepare_a52sxq_bpf_compat(ctx)
+        oplus._ensure_zygote_and_mediaserver(ctx)
+        oplus._patch_a52sxq_usb_init(ctx)
+        vivo.apply_originos_a52sxq_patches(ctx, permissive=permissive)
     else:
         # oplus.patch merges every my_*/build.prop into system/system/build.prop
         # (stripping conflicting ro.product.*/ro.zygote keys) and patches the
@@ -698,9 +731,12 @@ def apply_a52sxq_patches(
         oplus._fix_oplus_opex_avbkey(ctx)
         oplus._apply_a52sxq_device_info(ctx)
 
-    # 4. a52sxq-specific overlay/init files.
+    # 4. a52sxq-specific overlay/init files. OriginOS uses its own minimal
+    # first-boot init fragment installed by port.vivo instead of the ColorOS
+    # hardware bring-up script set.
+    is_originos = ctx.rom_type == "originos"
     init_src = os.path.join(DEVICE_DIR, "init", "init.a52sxq.rc")
-    if os.path.isfile(init_src):
+    if os.path.isfile(init_src) and not is_originos:
         target = os.path.join(system_dir, "etc", "init", "init.a52sxq.rc")
         fsops.copy_file(init_src, target)
         if permissive:
@@ -711,7 +747,7 @@ def apply_a52sxq_patches(
             )
         os.chmod(target, 0o644)
     boot_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-boot-setup.sh")
-    if os.path.isfile(boot_src):
+    if os.path.isfile(boot_src) and not is_originos:
         target = os.path.join(system_dir, "bin", "a52sxq-boot-setup.sh")
         fsops.copy_file(boot_src, target)
         if release:
@@ -721,12 +757,12 @@ def apply_a52sxq_patches(
             )
         os.chmod(target, 0o755)
     fod_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-fod-setup.sh")
-    if os.path.isfile(fod_src):
+    if os.path.isfile(fod_src) and not is_originos:
         target = os.path.join(system_dir, "bin", "a52sxq-fod-setup.sh")
         fsops.copy_file(fod_src, target)
         os.chmod(target, 0o755)
     wifi_src = os.path.join(DEVICE_DIR, "bin", "a52sxq-wifi-fix.sh")
-    if os.path.isfile(wifi_src):
+    if os.path.isfile(wifi_src) and not is_originos:
         target = os.path.join(system_dir, "bin", "a52sxq-wifi-fix.sh")
         fsops.copy_file(wifi_src, target)
         os.chmod(target, 0o755)
@@ -734,11 +770,15 @@ def apply_a52sxq_patches(
     # the HDR-dimming-free display config and the fixed libperfmgr config
     # (no TouchscreenEnable node, extra hints, working AdpfConfig).
     for cfg_name in (
-        "display_id_4630947232161729154.xml",
-        "powerhint_a52sxq.json",
-        "powerhint_a52sxq_612.json",
-        "libdrm_fod.so",
-        "sec_touchscreen.kl",
+        (
+            "display_id_4630947232161729154.xml",
+            "powerhint_a52sxq.json",
+            "powerhint_a52sxq_612.json",
+            "libdrm_fod.so",
+            "sec_touchscreen.kl",
+        )
+        if not is_originos
+        else ()
     ):
         cfg_src = os.path.join(DEVICE_DIR, "etc", cfg_name)
         if os.path.isfile(cfg_src):
@@ -747,7 +787,7 @@ def apply_a52sxq_patches(
             fsops.copy_file(cfg_src, target)
             os.chmod(target, 0o644)
     overlay_src = os.path.join(DEVICE_DIR, "overlay", "A52sxqDisplayOverlay.apk")
-    if os.path.isfile(overlay_src):
+    if os.path.isfile(overlay_src) and not is_originos:
         target = os.path.join(stage_product, "overlay", "A52sxqDisplayOverlay.apk")
         fsops.copy_file(overlay_src, target)
         os.chmod(target, 0o644)
@@ -756,14 +796,15 @@ def apply_a52sxq_patches(
     # 4b. Real Google Play Store (replaces the GooglePlayServicesUpdater stub;
     # com.android.vending is already in privapp-permissions-google-product.xml).
     # Honor already supplies Phonesky in preas/priv-app.
-    _install_phonesky(stage_system, stage_product, ctx.rom_type, log)
+    if not is_originos:
+        _install_phonesky(stage_system, stage_product, ctx.rom_type, log)
 
     # 4c. Preinstalled Google apps (regular, non-privileged): Gboard is the
     # default IME (boot-setup.sh runs ime enable/set), Chrome the default
     # browser. Gboard.apk is the merged universal build of the APKM bundle.
     for name in ("Gboard", "Chrome"):
         apk = os.path.join(STOCK_DIR, "gms", f"{name}.apk")
-        if os.path.isfile(apk):
+        if os.path.isfile(apk) and not is_originos:
             if os.path.isdir(os.path.join(stage_system, "my_product")):
                 target = os.path.join(
                     stage_system, "my_product", "app", name, f"{name}.apk"
@@ -777,7 +818,7 @@ def apply_a52sxq_patches(
             log(f"Bundled preinstalled Google app ({name}.apk)")
 
     # 5. Optional LineageOS Aperture camera.
-    if with_aperture:
+    if with_aperture and not is_originos:
         camera_dir = os.path.join(STOCK_DIR, "camera")
         for apk in ("Aperture.apk", "ApertureLensLauncher.apk"):
             src = os.path.join(camera_dir, apk)
@@ -789,7 +830,7 @@ def apply_a52sxq_patches(
                 log(f"Bundled {apk}")
 
     # 5b. Default launcher dock: phone, SMS, Chrome, Aperture (Oplus only).
-    if ctx.rom_type not in ("hyperos", "miui", *HONOR_ROM_TYPES):
+    if ctx.rom_type not in ("hyperos", "miui", "originos", *HONOR_ROM_TYPES):
         _patch_a52sxq_launcher_dock(stage_system, log)
 
     # 6. Verified ROM-specific + a52sxq properties.
@@ -840,6 +881,12 @@ def apply_a52sxq_patches(
                     if any(token in line.lower() for token in oplus_only):
                         continue
                     prop_lines.append(line)
+        prop_lines.append("persist.sys.usb.config=adb")
+    elif ctx.rom_type == "originos":
+        originos_prop = os.path.join(DEVICE_DIR, "originos", "system.prop")
+        if os.path.isfile(originos_prop):
+            with open(originos_prop) as f:
+                prop_lines = f.read().splitlines()
         prop_lines.append("persist.sys.usb.config=adb")
     else:
         system_prop = os.path.join(DEVICE_DIR, "system.prop")
@@ -1312,6 +1359,20 @@ def _honor_donor_tag(
     return _sanitize_donor_tag(donor_model)
 
 
+def _originos_details(
+    display_id: str, originos_version: str = ""
+) -> tuple[str, str, str]:
+    major_match = re.search(r"\d+", originos_version or "")
+    major = major_match.group(0) if major_match else "7"
+    mo = re.match(
+        r"([A-Z0-9]+)_A_(\d+\.\d+\.\d+\.\d+(?:\.[A-Z0-9]+)?)",
+        display_id or "",
+    )
+    model = mo.group(1) if mo else "PD2425"
+    donor_version = mo.group(2) if mo else "17"
+    return major, donor_version, model
+
+
 def _default_output_zip(
     display_id: str,
     date_str: str | None = None,
@@ -1321,9 +1382,18 @@ def _default_output_zip(
     magicos_version: str = "",
     donor_model: str = "",
     dsu: bool = False,
+    originos_version: str = "",
 ) -> str:
     if date_str is None:
         date_str = time.strftime("%Y%m%d-%H%M")
+    if rom_type == "originos":
+        major, donor_version, model = _originos_details(
+            display_id, originos_version
+        )
+        return os.path.join(
+            "out",
+            f"OriginOS-{major}-{donor_version}-{model}-a52sxq-{date_str}.zip",
+        )
     date_part = f"DSU-{date_str}" if dsu else date_str
     donor_part = ""
     if rom_type in HONOR_ROM_TYPES:
@@ -1425,6 +1495,7 @@ def _installer_header(
     rom_type: str = "coloros",
     hyperos_version: str = "",
     magicos_version: str = "",
+    originos_version: str = "",
     donor_model: str = "",
 ) -> tuple[str, str]:
     if rom_type in HONOR_ROM_TYPES:
@@ -1435,6 +1506,15 @@ def _installer_header(
         return (
             f"{name} {ver} for Galaxy A52s 5G (a52sxq) by quxng",
             f"Ported from Honor {name} ({donor})",
+        )
+    if rom_type == "originos":
+        major, _donor_version, model = _originos_details(
+            display_id, originos_version
+        )
+        donor = donor_model or model
+        return (
+            f"OriginOS {major} for Galaxy A52s 5G (a52sxq) by quxng",
+            f"Ported from Vivo {donor} ({display_id or model})",
         )
     if rom_type in ("hyperos", "miui"):
         ver = (hyperos_version or "4").removeprefix("OS")
@@ -1459,6 +1539,7 @@ def render_update_binary(
     rom_type: str = "coloros",
     hyperos_version: str = "",
     magicos_version: str = "",
+    originos_version: str = "",
     donor_model: str = "",
     dd_part: str = "system",
 ) -> str:
@@ -1518,6 +1599,7 @@ fi
         rom_type=rom_type,
         hyperos_version=hyperos_version,
         magicos_version=magicos_version,
+        originos_version=originos_version,
         donor_model=donor_model,
     )
     other = "product" if dd_part == "system" else "system"
@@ -1836,6 +1918,7 @@ def build_twrp_zip(
         "rom_type": rom_type,
         "hyperos_version": info.get("hyperos_version", ""),
         "magicos_version": info.get("magicos_version", ""),
+        "originos_version": info.get("originos_version", ""),
         "donor_model": info.get("donor_model", ""),
     }
     hdr1, hdr2 = _installer_header(info.get("display_id", ""), **header_kwargs)
@@ -2402,6 +2485,7 @@ def main(argv=None) -> int:
         extra_debloat=args.debloat,
         no_debloat=args.no_debloat,
         log=log,
+        firmware_path=args.firmware,
     )
     timer.mark("apply_a52sxq_patches")
     images_dir = os.path.join(args.work_dir, "images")
@@ -2432,6 +2516,12 @@ def main(argv=None) -> int:
                     extra["hyperos_version"] = line.strip().split("=", 1)[1]
                 elif line.startswith("ro.comp.hl.product_base_version="):
                     extra["magicos_version"] = line.strip().split("=", 1)[1]
+                elif line.startswith("ro.vivo.os.build.display.id="):
+                    extra["originos_version"] = line.strip().split("=", 1)[1]
+                elif line.startswith("ro.vivo.system.product.model="):
+                    extra["donor_model"] = line.strip().split("=", 1)[1]
+    if extra.get("originos_version", "").casefold().startswith("originos"):
+        extra["rom_type"] = "originos"
     if extra.get("hyperos_version") or os.path.isdir(
         os.path.join(stage_system, "mi_ext")
     ):
@@ -2450,7 +2540,7 @@ def main(argv=None) -> int:
         with open(product_prop, errors="surrogateescape") as f:
             for line in f:
                 if line.startswith("ro.product.product.model="):
-                    extra["donor_model"] = line.strip().split("=", 1)[1]
+                    extra.setdefault("donor_model", line.strip().split("=", 1)[1])
                 elif line.startswith("ro.miui.ui.version.name="):
                     miui_version = line.strip().split("=", 1)[1]
                 elif line.startswith("ro.product.build.fingerprint="):
@@ -2468,6 +2558,7 @@ def main(argv=None) -> int:
         magicos_version=extra.get("magicos_version", ""),
         donor_model=extra.get("donor_model", ""),
         dsu=args.dsu,
+        originos_version=extra.get("originos_version", ""),
     )
     os.makedirs(os.path.dirname(output_zip) or ".", exist_ok=True)
     if args.dsu:
