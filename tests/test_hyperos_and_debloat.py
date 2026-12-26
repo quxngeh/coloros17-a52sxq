@@ -338,14 +338,10 @@ def test_apply_hyperos_assets_conflict_cleanup_and_device_props(tmp_path):
 
     xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=True)
 
-    provision = system_ext / "priv-app" / "Provision" / "Provision.apk"
-    provision_xml = system_ext / "etc" / "permissions" / "com.android.provision.xml"
-    skip_mount = system_ext / "etc" / "init" / "config" / "skip_mount.cfg"
-    assert provision.is_file()
-    assert provision_xml.is_file()
-    assert skip_mount.is_file()
-    assert stat.S_IMODE(provision.stat().st_mode) == 0o644
-    assert stat.S_IMODE((system_ext / "priv-app" / "Provision").stat().st_mode) == 0o755
+    # Xiaomi's own setup wizard must survive: no asset may overwrite it.
+    assert not (system_ext / "priv-app" / "Provision").exists()
+    assert not (system_ext / "etc" / "permissions" / "com.android.provision.xml").exists()
+    assert (system_ext / "etc" / "init" / "config" / "skip_mount.cfg").is_file()
 
     plat = (system / "etc" / "selinux" / "plat_property_contexts").read_text()
     assert "miui.reverse.charge" not in plat
@@ -604,7 +600,6 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
     assert "ro.product.brand=OnePlus" not in final_system_props
     assert "ro.miui.product.home=com.mi.android.globallauncher" in final_system_props
     assert "ro.miui.product.home=com.miui.home" not in final_system_props
-    assert (stage_system / "system" / "system_ext" / "priv-app" / "Provision" / "Provision.apk").is_file()
     assert (stage_product / "priv-app" / "Phonesky" / "Phonesky.apk").exists() or not (
         Path(cli.STOCK_DIR) / "gms" / "Phonesky.apk"
     ).exists()
