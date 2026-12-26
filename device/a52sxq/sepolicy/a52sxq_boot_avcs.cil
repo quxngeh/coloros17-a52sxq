@@ -248,6 +248,9 @@
 ; /sys/class/sec/tsp/input is a symlink; fod_pressed resolves to the
 ; i2c-25 touchscreen input node, labeled sysfs_power_writable.
 (allow system_server sysfs_power_writable (file (getattr open read)))
+(allow system_server default_android_hwservice (hwservice_manager (find)))
+(allow system_server system_font_fallback_file (lnk_file (read)))
+(allow system_server vendor_audio_prop (file (getattr map open read)))
 (allow system_server system_user_mode_emulation_prop (file (getattr map open read)))
 (allow system_server vendor_bluetooth_prop (file (getattr map open read)))
 (allow system_server vendor_hal_perf2_service (service_manager (find)))
@@ -1062,3 +1065,39 @@
 ; Unshipped QTI qconfig HAL and SurfaceFlinger proc lookups (audit-only noise).
 (dontaudit system_app vendor_hal_qconfig_hwservice (hwservice_manager (find)))
 (dontaudit surfaceflinger priv_app (dir (search)))
+;; AOSP ImsMedia (com.android.telephony.imsmedia, u:r:radio:s0) calls
+;; android::requestPriority() on SocketMonitorThread and IAudioPlayerNode,
+;; which loops forever calling getService("scheduling_policy") when denied,
+;; deadlocking AudioManager::closeSession() and causing every subsequent
+;; VoLTE call to drop after ~2s with CODE_MEDIA_INIT_FAILED (401).
+(allow radio scheduling_policy_service (service_manager (find)))
+;; a52sxq_init DE relabel (com.android.nfc, com.android.imsstack), proc_meminfo,
+;; and sysfs_zram reset (captured from ColorOS full_logcat2.txt).
+(allow a52sxq_init a52sxq_init (capability (dac_read_search fowner)))
+(allow a52sxq_init system_userdir_file (dir (search)))
+(allow a52sxq_init system_data_file (dir (getattr search)))
+(allow a52sxq_init nfc_data_file (dir (getattr open read relabelfrom relabelto search)))
+(allow a52sxq_init nfc_data_file (file (getattr relabelfrom relabelto)))
+(allow a52sxq_init radio_data_file (dir (open read relabelfrom search)))
+(allow a52sxq_init radio_data_file (file (relabelfrom)))
+(allow a52sxq_init proc_meminfo (file (getattr open read)))
+(allow a52sxq_init sysfs_zram (dir (add_name)))
+(allow a52sxq_init sysfs_zram (file (create)))
+;; HyperOS 4 CN permissive-boot capture (non-app, non-zygote).
+(allow hal_thermal_default sysfs (file (getattr open read)))
+(allow system_server sysfs_battery (file (getattr open read)))
+(allow system_server vendor_sysfs_devfreq (file (getattr open read)))
+(allow system_app sysfs_battery (dir (search)))
+(allow system_app sysfs_battery (file (getattr open read)))
+(allow system_app vendor_turbosched_prop (file (getattr map open read)))
+(allow platform_app_36 vendor_turbosched_prop (file (getattr map open read)))
+(allow platform_app_36 vendor_dpmd (unix_stream_socket (connectto)))
+(allow priv_app mcd_data_file (dir (search)))
+(allow priv_app mcd_data_file (file (getattr open read)))
+(allow artd vendor_default_prop (file (getattr map open read)))
+(allow profman vendor_default_prop (file (getattr map open read)))
+(allow vendor_qti_embmssl_app vendor_hal_perf2_service (service_manager (find)))
+(allow vendor_hal_perf_default vendor_sysfs_msm_perf (dir (add_name)))
+(allow vendor_hal_perf_default vendor_sysfs_msm_perf (file (create)))
+(allow netd proc_net (dir (add_name)))
+(allow netd proc_net (file (create)))

@@ -506,7 +506,7 @@ def extract_payload(
         ]
         for part in manifest.partitions:
             name = part.partition_name
-            if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
                 raise PayloadError(f"Invalid partition name: {name!r}")
             if targets is not None and name.lower() not in targets:
                 continue

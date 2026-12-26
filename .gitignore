@@ -35,3 +35,7 @@ venv
 
 # a52sxq port: extracted stock firmware (proprietary)
 /a52sxq_stock/
+/prebuilts/bin/Darwin/local/
+
+# Local Google APKs bundled into HyperOS builds
+/saved_google_apps/

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Direct ColorOS 17 firmware-to-TWRP port for Samsung Galaxy A52s 5G (a52sxq).
+# Direct ColorOS 17 / HyperOS 4 firmware-to-TWRP port for Samsung Galaxy A52s 5G (a52sxq).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,9 +17,14 @@ Options:
   --keep-work         keep staging dir after zip creation
   --adb-pubkey <path> embed personal ADB public key (e.g. ~/.android/adbkey.pub)
   --release           public build: ADB off by default, no debug props, no ADB key
+  --permissive        build a permissive SELinux port
   --no-aperture       skip bundling LineageOS Aperture camera
   --cn-cards          keep the ColorOS CN widget picker (Quick Glance + cards)
   --no-cn-cards       remove Quick Glance and Intelligent Service Framework
+  --debloat-file <f>  commentable debloat list (default depends on detected ROM)
+  --keep <entry>      keep a debloat path/basename/glob (repeatable)
+  --debloat <entry>   add an extra debloat path/glob (repeatable)
+  --no-debloat        disable all debloating
   --allow-oversize    bypass super budget check
   --bundle <dir>      vendor/odm/boot/dtbo/vendor_boot/vbmeta(_system) images to
                       flash as-is (default: a52sxq_stock/bundle when it exists)
@@ -48,10 +53,14 @@ while [ $# -gt 0 ]; do
             WORK_DIR="$2"; shift 2 ;;
         --work-dir=*)
             WORK_DIR="${1#*=}"; shift ;;
-        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--cn-cards|--no-cn-cards)
+        --reuse-cache|--keep-work|--no-aperture|--allow-oversize|--release|--permissive|--cn-cards|--no-cn-cards|--no-debloat)
             EXTRA_ARGS+=("$1"); shift ;;
         --no-bundle)
             SKIP_BUNDLE_FETCH=1
+            EXTRA_ARGS+=("$1"); shift ;;
+        --debloat-file|--keep|--debloat)
+            EXTRA_ARGS+=("$1" "$2"); shift 2 ;;
+        --debloat-file=*|--keep=*|--debloat=*)
             EXTRA_ARGS+=("$1"); shift ;;
         --bundle)
             SKIP_BUNDLE_FETCH=1

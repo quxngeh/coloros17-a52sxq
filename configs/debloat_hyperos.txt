@@ -1,0 +1,214 @@
+# HyperOS / MIUI debloat list. Blank lines and comments are ignored.
+# Paths are partition-relative; shell-style globs are supported.
+
+# system
+# app
+# system/app/AutoRegistration
+# system/app/CatchLog
+# system/app/MiModemDebugService
+# system/app/MiuixEditor
+# system/app/ModemTestBox
+# system/app/digitalkey
+# system/app/MiuixEditor_global
+
+# priv-app
+# system/priv-app/LocalTransport
+# system/priv-app/ONS
+# system/priv-app/Tag
+# system/priv-app/TagGoogle
+
+# product
+# app
+# product/app/CameraTools
+# product/app/Cit
+# product/app/Email
+# product/app/Joyose
+# product/app/Health
+# product/app/MiDrive
+# product/app/MiConnectService
+# product/app/MiLinkService
+# product/app/MiuiBugReport
+product/app/MiuiReporter
+# product/app/MiuiVideoGlobal
+# product/app/Notes
+product/app/OTrPBroker
+product/app/PaymentService
+# product/app/SpeechServicesByGoogle
+# product/app/XMSFKeeper
+# product/app/wps-lite
+# product/app/talkback
+# product/app/TouchAssistant
+product/app/RideModeAudio
+product/app/AnalyticsCore
+# product/app/AutoTest
+# product/app/LogManager
+# product/app/MIRadioGlobal
+# product/app/Gmail2
+# product/app/Drive
+# product/app/Maps
+# product/app/MSA-Global
+# product/app/MMIGroup_NoIcon
+# product/app/MiuiBugReportGlobal
+# product/app/PaymentService_Global
+# product/app/Photos
+product/app/Videos
+# product/app/XMSFKeeperAll
+# product/app/YTMusic
+# product/app/YouTube
+product/app/Meet
+# product/app/MiLinkGlobal
+product/app/MIUIMiPicks
+product/app/CameraTools_beta
+product/app/CarWith
+product/app/MINextpay
+# product/app/MIPay_FOLD
+# product/app/MIUIBarrage
+# product/app/MIUIMiCloudSync
+# product/app/MIUIReporter
+# product/app/MIUITouchAssistant
+product/app/MSA
+product/app/MetokNLP
+product/priv-app/MetokNLP
+# product/app/MiBugReport
+# product/app/MiDevAuthService
+# product/app/MiGameService_8450
+# product/app/MiLinkCirculate3
+product/app/MiuiCit
+# product/app/OtaProvision
+# product/app/VoiceTrigger
+product/app/XiaoaiRecommendation
+product/app/MiAONService
+product/app/MiGameService_8550
+product/app/MipayService
+product/app/MITSMClient
+# product/app/MIUIVideoPlayer
+# product/app/cit
+# product/app/Longcheer*
+# product/app/MiGameService_GameAI
+product/app/MiBugReportOS4
+
+# data-app
+product/data-app/GlobalWPSLITE
+product/data-app/MIDrop
+product/data-app/MISTORE_OVERSEA
+# product/data-app/MIUISoundRecorderTargetSdk30Global
+# product/data-app/Opera
+product/data-app/BaiduIME
+product/data-app/Health
+# product/data-app/MIUICalculator_FOLD
+# product/data-app/MIUICleanMaster
+# product/data-app/MIUIDuokanReaderPad
+# product/data-app/MIUIEmailFold
+product/data-app/MIUIHuanji
+# product/data-app/MIUIMiDrive
+# product/data-app/MIUINotes_PAD
+# product/data-app/MIUIXiaoAiSpeechService
+product/data-app/MIUIYoupin
+# product/data-app/MiShopFold
+# product/data-app/ThirdAppAssistant
+product/data-app/wps-lite
+# product/data-app/com.iflytek.inputmethod.miui
+product/data-app/SmartHome
+# product/data-app/MIUIVipAccountPad
+product/data-app/MIUIDuokanReader
+product/data-app/MIUIEmail
+product/data-app/MIUIMusicT
+# product/data-app/MIUIVipAccount
+product/data-app/MIUIVideo
+product/data-app/MIUIVirtualSim
+product/data-app/MiRadio
+product/data-app/MiShop
+product/data-app/XMRemoteController
+# product/data-app/Xinre
+# product/data-app/Creation
+product/data-app/MIpay*
+# product/data-app/MiShop*
+# product/data-app/Mitukid
+# product/data-app/MIUICleanMaster*
+# product/data-app/MIUIMusic*
+# product/data-app/MIUIVideo*
+product/data-app/OS4VipAccount
+
+# priv-app
+# product/priv-app/CleanMaster
+# product/priv-app/MiBrowserGlobal
+# product/priv-app/MiMover
+# product/priv-app/Mirror
+product/priv-app/MiuiCamera
+# product/priv-app/Music
+# product/priv-app/Velvet
+# product/priv-app/VelvetCtS
+# product/priv-app/SoundRecorder
+# product/priv-app/AndroidAutoStub
+# product/priv-app/FamilyLinkParentalControls
+# product/priv-app/HealthConnectStub
+# product/priv-app/MIUIBarrage
+# product/priv-app/MIUICleanMasterGlobal-cleaner
+product/priv-app/MIUIMusicGlobal
+# product/priv-app/MIUIYellowPageGlobal
+# product/priv-app/HotwordEnrollmentOKGoogleHEXAGON_WIDEBAND
+# product/priv-app/HotwordEnrollmentXGoogleHEXAGON_WIDEBAND
+# product/priv-app/ExtraPhotoGlobal
+# product/priv-app/GoogleOne
+# product/priv-app/MIUIBrowserPad
+# product/priv-app/MIUIMusicPAD
+# product/priv-app/MIUIVideo
+product/priv-app/MIUIYellowPage
+# product/priv-app/MIUIPersonalAssistantFoldT
+# product/priv-app/VipServiceFold
+# product/priv-app/QuickSearchBoxPad_Spacial
+product/priv-app/MiGameCenterSDKService
+# product/priv-app/MIUIBarrageV2
+product/priv-app/MIUIBrowser
+# product/priv-app/MIUIPersonalAssistant
+product/priv-app/MiBrowserGlobal_builtin_before_2021
+# product/priv-app/MIBrowserGlobal_builtin_before_2021
+# product/priv-app/MIUICleanMasterGlobalPad
+# product/priv-app/MIUIMusicGlobalPad
+# product/priv-app/MiuiBarrage
+
+# system_ext
+# app
+system_ext/app/QCC
+system_ext/app/atfwd
+# system_ext/app/datastatusnotification
+# system_ext/app/MiuiDaemon
+# system_ext/app/MiuiContentCatcher
+system_ext/app/imssettings
+
+# priv-app
+# system_ext/priv-app/Polaris
+# system_ext/priv-app/QualcommVoiceActivation
+system_ext/priv-app/qcrilmsgtunnel
+# system_ext/priv-app/beyondGnssService
+# system_ext/priv-app/dpmserviceapp
+# system_ext/priv-app/GoogleFeedback
+# system_ext/priv-app/SetupWizard
+system_ext/priv-app/ims
+
+# mi_ext
+# product/app
+# mi_ext/product/app/GoogleOne_arm64
+mi_ext/product/app/MIUIMiPicks
+# mi_ext/product/app/PaymentService_Global
+mi_ext/product/app/GameCenterGlobal
+
+# product/data-app
+# mi_ext/product/data-app/*
+
+# product/priv-app
+# mi_ext/product/priv-app/MiBrowserGlobal_builtin_before_2021
+mi_ext/product/priv-app/MIBrowserGlobal_builtin_before_2021
+mi_ext/product/priv-app/MIUIVideoPlayer
+# mi_ext/product/priv-app/MIUIYellowPageGlobal
+# mi_ext/product/priv-app/EntelCotaService
+product/data-app/MICOMMUNITY_OVERSEA
+product/data-app/GoogleNews_arm64_xxhdpi
+product/priv-app/MIUIVideoPlayer
+mi_ext/product/data-app/MICOMMUNITY_OVERSEA
+mi_ext/product/data-app/XMRemoteController
+mi_ext/product/data-app/SmartHome
+mi_ext/product/data-app/MIDrop
+mi_ext/product/data-app/GlobalWPSLITE
+mi_ext/product/data-app/MISTORE_OVERSEA
+mi_ext/product/data-app/GoogleNews_arm64_xxhdpi

@@ -1,0 +1,62 @@
+# Core/stub removals
+my_product/app/OplusCamera
+# Settings binds AudioxService even without ro.oplus.audio.effect.type.
+# Samsung lacks effect 41f6c0f4, so it retries creation every three seconds.
+my_product/app/AudioEffectCenter
+my_product/priv-app/GooglePlayServicesUpdater
+# Group A — CN-only background services
+# my_stock/priv-app/UMS (com.oplus.pantanal.ums) is kept: it is the Seedling
+# engine ColorOS apps post Live Alerts / fluid cloud cards through.
+my_product/app/BaiduInput_U_Product
+my_stock/priv-app/GlobalSearch
+my_stock/priv-app/Metis
+my_stock/app/MCS
+my_stock/app/InstantService
+my_stock/priv-app/CTAutoRegist
+system/system_ext/priv-app/DeepThinker
+# OPLUS "subsystem" hub (com.oplus.subsys), host of the SubsysPlugins_plugin_*
+# packages (AppSense, MotionSense, WifiQoe, ...) for CN online services.
+# Its PantaConnect client re-binds com.heytap.accessory on a timer, and that
+# package is disabled on this port, so every attempt logs "PTC.SDK ...
+# Unable to start service" plus a failed binder transaction — about 250 log
+# lines a minute for a service that can never start. `pm disable-user` does
+# not stop it: the process is persistent and survives the disable, so the
+# APK itself has to go.
+system/system_ext/app/SubsystemApp
+# Group B — user-selected apps
+my_stock/app/Browser
+my_product/priv-app/NewCallSdk
+my_stock/app/Pictorial
+my_stock/priv-app/OCar
+my_stock/app/KeKePay
+my_stock/app/CarLink
+# Group C — my_stock/del-app removals (17 user-approved apps kept)
+my_stock/del-app/Music
+my_stock/del-app/BrowserVideo
+my_stock/del-app/Gamecenter
+my_stock/del-app/TickService
+my_stock/del-app/BackupAndRestore
+my_stock/del-app/Melody
+my_stock/del-app/OplusQuickGame
+my_stock/del-app/OPCommunity
+my_stock/del-app/UPTsmService
+my_stock/del-app/KeKeUserCenterMember
+my_stock/del-app/FamilyGuard
+my_stock/del-app/Tips
+my_stock/del-app/PhoneManagerLite
+my_stock/del-app/AIPaper
+my_stock/del-app/SoftsimRedteaRoaming
+my_stock/del-app/RiderMode
+my_stock/del-app/OPPOStore
+# Group D — user-selected 2025-12-09 removals
+my_stock/del-app/Health
+my_stock/del-app/FinShellWallet
+my_stock/del-app/OplusDocumentsReader
+my_product/del-app/Keyboard
+my_product/del-app/HeytapReader
+my_product/del-app/SogouInput_U_Product_Del
+my_product/del-app/ConsumerIRApp
+
+# Removed by default in addition to this list unless --cn-cards or --keep is passed:
+# my_stock/app/AssistantScreen
+# my_stock/app/CardService

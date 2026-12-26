@@ -452,7 +452,7 @@ def test_installer_header_names_the_donor():
 def test_a52sxq_bpf_kver_patch_survives_branch_drift():
     from port.oplus import _A52SXQ_BPF_HEXPATCHES, _resolve_bcond_drift
 
-    old, new = _A52SXQ_BPF_HEXPATCHES["bin/netbpfload"][2][1]
+    old, new = _A52SXQ_BPF_HEXPATCHES["bin/netbpfload"][2][1][0]
     # CPH2747_17.0.2.301 netbpfload: same code, b.hs targets moved.
     drifted = "081d08530841092b62280054e90b40b90801092b22280054"
     nop = "1f2003d5"
@@ -1460,7 +1460,10 @@ def test_patch_shared_uid_allowlist(tmp_path):
         "    invoke-interface {v6}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getSigningDetails()Landroid/content/pm/SigningDetails;\n\n"
         "    move-result-object v7\n\n"
         "    iput-object v7, v2, Lcom/android/server/pm/PackageSignatures;->mSigningDetails:Landroid/content/pm/SigningDetails;\n\n"
+        "    move/from16 v28, v1\n\n"
         "    goto :goto_15\n\n"
+        "    :cond_24\n"
+        "    move-object/from16 v19, v1\n\n"
         "    :goto_15\n"
         "    return-void\n"
         ".end method\n"
@@ -2736,8 +2739,6 @@ def test_a52sxq_render_update_binary(tmp_path):
 
     # quiet installer: two header lines + one Flashing line per write,
     # everything else silent (aborts still print via abort())
-    import re as _re
-
     progress = [
         line
         for line in script.splitlines()
@@ -3242,6 +3243,9 @@ def test_a52sxq_apply_patches_layout(tmp_path, monkeypatch):
     )
     perf_rc.write_text(service + rest)
     (tmp_path / "unpacked" / "product" / "build.prop").write_text("x=1\n")
+    product_etc = tmp_path / "unpacked" / "product" / "etc"
+    product_etc.mkdir()
+    (product_etc / "build.prop").write_text("ro.adb.secure=1\n")
     camera = tmp_path / "unpacked" / "my_product" / "app" / "OplusCamera"
     camera.mkdir(parents=True)
     bootreg = tmp_path / "unpacked" / "my_stock" / "priv-app" / "OplusBootReg"
@@ -3709,6 +3713,47 @@ def test_patch_a52sxq_face_sense(tmp_path):
     )
     after = {p: p.read_bytes() for p in out_dir.rglob("*.smali")}
     assert before == after
+
+
+@pytest.mark.parametrize("framework_has_wrapper", [False, True])
+def test_adapt_a52sxq_face_sense_to_framework(tmp_path, framework_has_wrapper):
+    from port.oplus import _adapt_a52sxq_face_sense_to_framework
+
+    pkg = "com/android/server/biometrics/sensors"
+    base = tmp_path / "smali" / pkg
+    sense = tmp_path / "smali_classes4" / pkg / "face" / "sense"
+    (base / "face").mkdir(parents=True)
+    sense.mkdir(parents=True)
+    (base / "AuthenticationClient.smali").write_text(
+        ".method public abstract wasUserDetected()Z\n.end method\n"
+    )
+    (base / "InternalCleanupClient.smali").write_text(
+        ".method protected abstract getModality()I\n.end method\n"
+    )
+    if framework_has_wrapper:
+        (base / "face" / "IServiceProviderWrapper.smali").write_text("")
+    provider = sense / "SenseProvider.smali"
+    provider.write_text(
+        ".implements Lcom/android/server/biometrics/sensors/face/IServiceProviderWrapper;\n"
+        ".implements Lcom/android/server/biometrics/sensors/face/ServiceProvider;\n"
+        "\n"
+        ".method public getServiceProviderWrapper()"
+        "Lcom/android/server/biometrics/sensors/face/IServiceProviderWrapper;\n"
+        "    return-object p0\n"
+        ".end method\n"
+    )
+    auth = sense / "FaceAuthenticationClient.smali"
+    auth.write_text(".field public mLastAcquire:I\n")
+    cleanup = sense / "FaceInternalCleanupClient.smali"
+    cleanup.write_text(".super Ljava/lang/Object;\n")
+
+    assert _adapt_a52sxq_face_sense_to_framework(str(tmp_path)) is True
+
+    assert ("IServiceProviderWrapper" in provider.read_text()) is framework_has_wrapper
+    assert "face/ServiceProvider;" in provider.read_text()
+    assert ".method public wasUserDetected()Z" in auth.read_text()
+    assert ".method protected getModality()I" in cleanup.read_text()
+    assert _adapt_a52sxq_face_sense_to_framework(str(tmp_path)) is False
 
 
 def test_a52sxq_face_sense_allowlist_entries():
@@ -8104,3 +8149,119 @@ def test_a52sxq_weather_wallpaper_fallback(tmp_path):
     messages.clear()
     _patch_a52sxq_weather_wallpaper(ctx)
     assert messages == []
+
+
+def test_hyperos_carrier_config_handles_hidden_api_flags(tmp_path):
+    from port import xiaomi
+
+    pkg = tmp_path / "smali" / "android" / "telephony"
+    pkg.mkdir(parents=True)
+    # apktool keeps the hidden-API flag, and clinit already has an int put of 1.
+    ccm = pkg / "CarrierConfigManager.smali"
+    ccm.write_text(
+        ".method static constructor blacklist <clinit>()V\n"
+        "    const/4 v2, 0x1\n\n"
+        "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+        "    return-void\n.end method\n"
+    )
+
+    assert xiaomi._edit_hyperos_carrier_config(str(tmp_path))
+    text = ccm.read_text()
+    for key in (
+        "carrier_ussd_method_int",
+        "imsvoice.voice_on_default_bearer_supported_bool",
+        "imsvoice.dedicated_bearer_wait_timer_millis_int",
+    ):
+        assert text.index(f'"{key}"') < text.index("return-void")
+    assert text.index("return-void") < text.index(".array-data") < text.index(".end method")
+    assert not xiaomi._edit_hyperos_carrier_config(str(tmp_path))
+
+
+def test_hyperos_qti_ims_ext_retry_removed_without_line_numbers(tmp_path):
+    from port import xiaomi
+
+    smali = tmp_path / "smali" / "org" / "codeaurora" / "ims" / "QtiImsExtConnector.smali"
+    smali.parent.mkdir(parents=True)
+    smali.write_text(
+        "    if-nez v1, :cond_0\n\n"
+        "    iget-object v1, p0, Lorg/codeaurora/ims/QtiImsExtConnector;->mConnectionRetryHandler:Landroid/os/Handler;\n\n"
+        "    const-wide/16 v4, 0x1f4\n\n"
+        "    invoke-virtual {v1, v3, v4, v5}, Landroid/os/Handler;->sendEmptyMessageDelayed(IJ)Z\n\n"
+        "    :cond_0\n    return-void\n"
+    )
+
+    assert xiaomi._edit_hyperos_qti_ims_ext(str(tmp_path))
+    text = smali.read_text()
+    assert "sendEmptyMessageDelayed" not in text
+    assert ":cond_0" in text
+
+
+def test_hyperos_fod_cleanup_hooks_fingerprint_clients(tmp_path):
+    from port import xiaomi
+
+    client = tmp_path / "FingerprintEnrollClient.smali"
+    client.write_text(
+        ".method protected stopHalOperation()V\n    .locals 1\n\n    return-void\n.end method\n"
+    )
+
+    assert xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
+    assert "forceCleanup()V" in client.read_text()
+    assert not xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
+
+
+def test_hyperos_a52sxq_device_features_enable_tee_face_unlock(tmp_path):
+    from port import xiaomi
+
+    features = tmp_path / "etc" / "device_features"
+    features.mkdir(parents=True)
+    (features / "fuxi.xml").write_text(
+        '<features>\n<bool name="support_tee_face_unlock">false</bool>\n</features>\n'
+    )
+
+    class Ctx:
+        partition_dirs = {"product": str(tmp_path)}
+
+        def log(self, message):
+            pass
+
+    xiaomi._ensure_device_features_xml(Ctx())
+    text = (features / "a52sxq.xml").read_text()
+    assert '<bool name="support_tee_face_unlock">true</bool>' in text
+
+
+def test_hyperos_udfps_spot_corners_are_shaded():
+    from port import oplus, xiaomi
+
+    helper = xiaomi._shade_spot_corners(oplus._A52SXQ_UDFPS_HELPER_SMALI)
+    assert "->shadeSpotCorners(Landroid/graphics/Canvas;)V" in helper
+    assert ".method private static shadeSpotCorners" in helper
+    assert "shadeSpotCorners" not in oplus._A52SXQ_UDFPS_HELPER_SMALI
+
+
+def test_hyperos_aux_camera_list_fits_a_property():
+    import re
+
+    path = "device/a52sxq/hyperos/system_ext/etc/init/a52sxq_camera.rc"
+    with open(path) as f:
+        value = re.search(r"setprop vendor\.camera\.aux\.packagelist (\S+)", f.read())[1]
+    assert "org.lineageos.aperture" in value.split(",")
+    assert len(value) <= 91
+
+
+def test_installer_streams_the_larger_image(tmp_path):
+    """HyperOS has the larger product image, so that one is gzipped and dd'd."""
+    from port.cli import build_twrp_zip
+
+    system, product = tmp_path / "system.img", tmp_path / "product.img"
+    _write_fake_erofs(system, blocks=4)
+    product.write_bytes(b"\x01" * 4096 * 700)
+    out = tmp_path / "out.zip"
+    build_twrp_zip(str(system), str(product), str(out), log=lambda _: None)
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        script = z.read("META-INF/com/google/android/update-binary").decode()
+    assert "images/product.img.gz" in names and "images/system.img" in names
+    assert 'gzip -dc | dd of="$PROD_DEV"' in script
+    assert '[ "$SYS_SUM" = "$PRODUCT_SHA256" ]' in script
+    assert script.index('unzip -p "$ZIPFILE" images/system.img') < script.index("| gzip -dc |")
+    assert subprocess.run(["sh", "-n"], input=script, text=True).returncode == 0

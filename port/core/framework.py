@@ -22,6 +22,7 @@ def edit_framework(
     edit: Callable[[str], bool],
     *,
     no_debug_info: bool = False,
+    no_res: bool = False,
 ) -> bool:
     path = os.path.abspath(path)
     framework = os.path.basename(path)
@@ -29,7 +30,11 @@ def edit_framework(
         prefix="framework-", dir=os.path.dirname(path)
     ) as staging:
         out_dir = os.path.join(staging, "decoded")
-        options = ["--no-debug-info"] if no_debug_info else []
+        options = []
+        if no_debug_info:
+            options.append("--no-debug-info")
+        if no_res:
+            options.append("-r")
         if apktool("d", "-f", *options, "-o", out_dir, path) != 0:
             raise RuntimeError(f"apktool failed to decode {framework}")
         if not edit(out_dir):

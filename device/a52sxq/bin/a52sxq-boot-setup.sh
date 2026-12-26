@@ -5,10 +5,10 @@ cur_usb="$(getprop sys.usb.state 2>/dev/null || echo "")"
 if [ -z "$cur_usb" ] || [ "$cur_usb" = "none" ]; then
     setprop sys.usb.config adb
 fi
-# Provisioning: OplusBootReg (com.coloros.bootreg) is installed, so the setup
-# wizard owns device_provisioned / user_setup_complete on first boot. Only
-# pre-provision when the wizard is absent (e.g. --no-aperture-style builds).
-if ! pm path com.coloros.bootreg >/dev/null 2>&1; then
+# Provisioning: OplusBootReg (com.coloros.bootreg) or Xiaomi Provision
+# (com.android.provision) owns device_provisioned / user_setup_complete on first
+# boot when installed. Only pre-provision when no setup wizard is present.
+if ! pm path com.coloros.bootreg >/dev/null 2>&1 && ! pm path com.android.provision >/dev/null 2>&1; then
     /system/bin/settings put global device_provisioned 1
     /system/bin/settings put secure user_setup_complete 1
 fi
@@ -80,6 +80,13 @@ pm enable com.android.vending 2>/dev/null || true
 # Preinstalled Google apps stay enabled
 pm enable com.google.android.inputmethod.latin 2>/dev/null || true
 pm enable com.android.chrome 2>/dev/null || true
+# Set once, so a keyboard the user picks later survives reboots.
+if pm path com.google.android.inputmethod.latin >/dev/null 2>&1 \
+    && [ "$(/system/bin/settings get global a52sxq_default_ime_set)" != "1" ]; then
+    ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
+    ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null \
+        && /system/bin/settings put global a52sxq_default_ime_set 1
+fi
 
 # Google Quick Share receive surface + QS tile
 pm enable com.google.android.gms/com.google.android.gms.nearby.sharing.ReceiveSurfaceService 2>/dev/null || true

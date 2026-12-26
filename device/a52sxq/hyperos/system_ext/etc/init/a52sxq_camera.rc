@@ -1,0 +1,4 @@
+# Only listed apps see the ultrawide, macro and depth cameras. build.prop sets
+# this too. Keep the value under 92 bytes or init rejects it.
+on post-fs-data && property:ro.product.vendor.device=a52sxq
+    setprop vendor.camera.aux.packagelist org.codeaurora.snapcam,org.lineageos.aperture

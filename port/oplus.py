@@ -453,8 +453,14 @@ _A52SXQ_BPF_HEXPATCHES = {
             # Override parsed uname kver to 0x050a00ef (5.10.239) so netbpfload
             # loads the 5.8/5.10 BPF maps & progs backported in a52sxq's 5.4.302 kernel.
             (
-                "081d08530841092ba2280054e90b40b90801092b62280054",
-                "081d08530841092ba2280054e81d805248a1a0721f2003d5",
+                (
+                    "081d08530841092ba2280054e90b40b90801092b62280054",
+                    "081d08530841092ba2280054e81d805248a1a0721f2003d5",
+                ),
+                (
+                    "081d08530841092b62280054e90b40b90801092b22280054",
+                    "081d08530841092b62280054e81d805248a1a0721f2003d5",
+                ),
             ),
         ),
         None,
@@ -466,8 +472,14 @@ _A52SXQ_BPF_HEXPATCHES = {
             # Override both uname kver sites to 0x050a00ef (5.10.239) so netd1shot
             # matches netbpfload and attaches all loaded BPF programs cleanly.
             (
-                "083d10530861090be90b40b960c2843c608201ad0801090b",
-                "e81d805248a1a072e90b40b960c2843c608201ad1f2003d5",
+                (
+                    "083d10530861090be90b40b960c2843c608201ad0801090b",
+                    "e81d805248a1a072e90b40b960c2843c608201ad1f2003d5",
+                ),
+                (
+                    "083d10530861090be90340b960c2843ce00303ad0801090b",
+                    "e81d805248a1a072e90340b960c2843ce00303ad1f2003d5",
+                ),
             ),
             (
                 "083d10530861090be90740b90801090b",
@@ -919,6 +931,7 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> bool:
     apex_dir = os.path.join(system, "apex")
     candidates = sorted(
         glob.glob(os.path.join(apex_dir, "*android.tethering*.apex"))
+        + glob.glob(os.path.join(apex_dir, "*android.tethering*.capex"))
     )
     if not candidates:
         ctx.log("a52sxq BPF: no tethering APEX found")
@@ -951,7 +964,18 @@ def _prepare_a52sxq_bpf_compat(ctx: PatchContext) -> bool:
 
             with open(src_path, "rb") as f:
                 raw = f.read()
-            resolved = [_resolve_bcond_drift(raw, *patch) for patch in patches]
+            resolved = []
+            for patch_item in patches:
+                # An entry is one (old, new) pair or a tuple of variants.
+                variants = (
+                    (patch_item,) if isinstance(patch_item[0], str) else patch_item
+                )
+                resolved.append(
+                    next(
+                        filter(None, (_resolve_bcond_drift(raw, *v) for v in variants)),
+                        None,
+                    )
+                )
             if None in resolved:
                 ctx.log(
                     f"a52sxq BPF: {apex_rel} pattern did not match; "
@@ -2216,16 +2240,28 @@ def _install_a52sxq_face_unlock(
         return os.path.join(repo_root, "device", "a52sxq", "face", name)
 
     whitelist = permission_xml("privapp_whitelist_co.aospa.sense.xml")
+    whitelist_dst = os.path.join(
+        system_ext,
+        "etc",
+        "permissions",
+        "privapp_whitelist_co.aospa.sense.xml",
+    )
     if os.path.isfile(whitelist):
-        stage(
-            whitelist,
-            os.path.join(
-                system_ext,
-                "etc",
-                "permissions",
-                "privapp_whitelist_co.aospa.sense.xml",
-            ),
-        )
+        stage(whitelist, whitelist_dst)
+    else:
+        os.makedirs(os.path.dirname(whitelist_dst), exist_ok=True)
+        with open(whitelist_dst, "w") as f:
+            f.write(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                "<permissions>\n"
+                '    <privapp-permissions package="co.aospa.sense">\n'
+                '        <permission name="android.permission.SYSTEM_CAMERA" />\n'
+                '        <permission name="android.permission.WRITE_SECURE_SETTINGS" />\n'
+                '        <permission name="android.permission.USE_BIOMETRIC_INTERNAL" />\n'
+                "    </privapp-permissions>\n"
+                "</permissions>\n"
+            )
+        os.chmod(whitelist_dst, 0o644)
 
     hiddenapi = permission_xml("hiddenapi-whitelist-co.aospa.sense.xml")
     if os.path.isfile(hiddenapi):
@@ -2334,34 +2370,62 @@ def _patch_shared_uid_allowlist(out_dir: str) -> bool:
             rtext = f.read()
         if ":cond_a52_keep_sig" not in rtext:
             cond_re = re.compile(
-                r"(    :cond_23\n)"
-                r"(?=    const/4 v1, 0x1\n\n"
-                r"    iget-object v2, v10, "
-                r"Lcom/android/server/pm/SharedUserSetting;->signatures)"
+                r"(?P<label>    :cond_[0-9a-f]+\n)"
+                r"(?P<body>"
+                r"    const/4 (?P<constreg>v\d+), 0x1\n+"
+                r"    iget-object (?P<sigreg>v\d+), v\d+, "
+                r"Lcom/android/server/pm/SharedUserSetting;->signatures:"
+                r"Lcom/android/server/pm/PackageSignatures;\n+"
+                r"    invoke-interface(?:/range)? "
+                r"\{(?P<pkg>v\d+)(?: \.\. (?P=pkg))?\}, "
+                r"Lcom/android/internal/pm/parsing/pkg/ParsedPackage;"
+                r"->getSigningDetails\(\)Landroid/content/pm/SigningDetails;\n+"
+                r"    move-result-object (?P<detailsreg>v\d+)\n+"
+                r"    iput-object v\d+, v\d+, "
+                r"Lcom/android/server/pm/PackageSignatures;->mSigningDetails:"
+                r"Landroid/content/pm/SigningDetails;\n+"
+                r"[\s\S]*?)"
+                r"^    :(?P<skip>(?:goto|cond)_[0-9a-f]+)\n",
+                re.MULTILINE,
             )
             rmatch = cond_re.search(rtext)
             if rmatch:
+                package_reg = rmatch.group("pkg")
+                regnum = int(package_reg[1:])
+                if regnum <= 15:
+                    package_invoke = f"invoke-interface {{{package_reg}}}"
+                else:
+                    package_invoke = (
+                        f"invoke-interface/range {{{package_reg} .. {package_reg}}}"
+                    )
+                body = rmatch.group("body")
+                goto_labels = re.findall(
+                    r"^    goto :((?:goto|cond)_[0-9a-f]+)$", body, re.MULTILINE
+                )
+                skip_label = goto_labels[-1] if goto_labels else rmatch.group("skip")
+                name_reg = rmatch.group("detailsreg")
+                scratch_reg = rmatch.group("sigreg")
                 rlines = [
                     "",
-                    "    invoke-interface {v6}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()Ljava/lang/String;",
+                    f"    {package_invoke}, Lcom/android/internal/pm/parsing/pkg/ParsedPackage;->getPackageName()Ljava/lang/String;",
                     "",
-                    "    move-result-object v1",
+                    f"    move-result-object {name_reg}",
                     "",
                 ]
                 for package, _suid in _SHARED_UID_ALLOWLIST:
                     rlines += [
-                        f'    const-string v2, "{package}"',
+                        f'    const-string {scratch_reg}, "{package}"',
                         "",
-                        "    invoke-virtual {v2, v1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z",
+                        f"    invoke-virtual {{{scratch_reg}, {name_reg}}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z",
                         "",
-                        "    move-result v2",
+                        f"    move-result {scratch_reg}",
                         "",
-                        "    if-nez v2, :goto_15",
+                        f"    if-nez {scratch_reg}, :{skip_label}",
                         "",
                     ]
                 rlines.append("    :cond_a52_keep_sig")
                 rinjection = "\n".join(rlines) + "\n"
-                insert_at = rmatch.end(1)
+                insert_at = rmatch.end("label")
                 rtext = rtext[:insert_at] + rinjection + rtext[insert_at:]
                 with open(reconcile, "w") as f:
                     f.write(rtext)
@@ -7471,6 +7535,113 @@ _A52SXQ_FACE_SYNC_HELPER_SMALI = """.class public final Lcom/android/server/biom
 """
 
 
+_A52SXQ_FACE_WAS_USER_DETECTED_SMALI = """
+.method public wasUserDetected()Z
+    .locals 2
+
+    iget v0, p0, Lcom/android/server/biometrics/sensors/face/sense/FaceAuthenticationClient;->mLastAcquire:I
+
+    const/16 v1, 0xb
+
+    if-eq v0, v1, :cond_0
+
+    const/16 v1, 0x15
+
+    if-eq v0, v1, :cond_0
+
+    const/16 v1, 0x17
+
+    if-eq v0, v1, :cond_0
+
+    const/4 v0, 0x1
+
+    return v0
+
+    :cond_0
+    const/4 v0, 0x0
+
+    return v0
+.end method
+"""
+
+_A52SXQ_FACE_GET_MODALITY_SMALI = """
+.method protected getModality()I
+    .locals 1
+
+    const/4 v0, 0x4
+
+    return v0
+.end method
+"""
+
+
+def _adapt_a52sxq_face_sense_to_framework(out_dir: str) -> bool:
+    """Reconcile the AOSPA sense classes with the target services.jar.
+
+    A missing interface makes ART report the implementing class itself as
+    ClassNotFoundException, and a missing abstract method throws
+    AbstractMethodError on first use.
+    """
+    biometrics = os.path.join("com", "android", "server", "biometrics", "sensors")
+    sense = os.path.join(biometrics, "face", "sense")
+    changed = False
+
+    provider = _find_smali(out_dir, os.path.join(sense, "SenseProvider.smali"))
+    wrapper_iface = os.path.join(biometrics, "face", "IServiceProviderWrapper.smali")
+    if provider and not _find_smali(out_dir, wrapper_iface):
+        with open(provider, "r") as f:
+            text = f.read()
+        new_text = re.sub(
+            r"^\.implements Lcom/android/server/biometrics/sensors/face/"
+            r"IServiceProviderWrapper;\n",
+            "",
+            text,
+            flags=re.M,
+        )
+        new_text = re.sub(
+            r"^\.method public getServiceProviderWrapper\(\).*?^\.end method\n",
+            "",
+            new_text,
+            flags=re.M | re.S,
+        )
+        if new_text != text:
+            with open(provider, "w") as f:
+                f.write(new_text)
+            changed = True
+
+    for base_name, child_name, signature, method in (
+        (
+            "AuthenticationClient.smali",
+            "FaceAuthenticationClient.smali",
+            "wasUserDetected()Z",
+            _A52SXQ_FACE_WAS_USER_DETECTED_SMALI,
+        ),
+        (
+            "InternalCleanupClient.smali",
+            "FaceInternalCleanupClient.smali",
+            "getModality()I",
+            _A52SXQ_FACE_GET_MODALITY_SMALI,
+        ),
+    ):
+        base = _find_smali(out_dir, os.path.join(biometrics, base_name))
+        child = _find_smali(out_dir, os.path.join(sense, child_name))
+        if not base or not child:
+            continue
+        with open(base, "r") as f:
+            base_match, _ = _method_block(f.read(), signature)
+        if not base_match or " abstract " not in base_match.group(0).split("\n")[0]:
+            continue
+        with open(child, "r") as f:
+            text = f.read()
+        if _method_block(text, signature)[0]:
+            continue
+        with open(child, "w") as f:
+            f.write(text.rstrip() + "\n" + method)
+        changed = True
+
+    return changed
+
+
 def _check_a52sxq_sense_smali(sense_smali: str) -> None:
     """Rejects sense smali that was not adapted for ColorOS.
 
@@ -7497,14 +7668,26 @@ def _check_a52sxq_sense_smali(sense_smali: str) -> None:
             )
 
 
-def _patch_a52sxq_face_sense(out_dir: str) -> bool:
+def _patch_a52sxq_face_sense(out_dir: str, stock_smali: bool = False) -> bool:
+    """Adds the AOSPA face classes to a decoded services.jar.
+
+    stock_smali uses PixelOS's own classes from a52sxq_stock and adapts them to
+    the target framework (HyperOS). The default is the ColorOS-adapted copy
+    tracked in git.
+    """
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    apk = os.path.join(repo_root, "a52sxq_stock", "face", "ParanoidSense.apk")
-    if not os.path.isfile(apk):
-        return False
-    # ColorOS-adapted and tracked in git; a52sxq_stock only has PixelOS's own.
-    sense_smali = os.path.join(repo_root, "device", "a52sxq", "face", "sense_smali")
-    _check_a52sxq_sense_smali(sense_smali)
+    if stock_smali:
+        sense_smali = os.path.join(repo_root, "a52sxq_stock", "face", "sense_smali")
+        if not os.path.isdir(sense_smali):
+            return False
+    else:
+        apk = os.path.join(repo_root, "a52sxq_stock", "face", "ParanoidSense.apk")
+        if not os.path.isfile(apk):
+            return False
+        sense_smali = os.path.join(
+            repo_root, "device", "a52sxq", "face", "sense_smali"
+        )
+        _check_a52sxq_sense_smali(sense_smali)
 
     target_dir_name = _a52sxq_last_smali_dir(out_dir)
     if target_dir_name is None:
@@ -7533,6 +7716,9 @@ def _patch_a52sxq_face_sense(out_dir: str) -> bool:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copytree(source, target)
         changed = True
+
+    if stock_smali:
+        changed = _adapt_a52sxq_face_sense_to_framework(out_dir) or changed
 
     sense_provider = _find_smali(
         out_dir,
