@@ -6516,16 +6516,21 @@ def test_hyperos_carrier_config_handles_hidden_api_flags(tmp_path):
     pkg = tmp_path / "smali" / "android" / "telephony"
     pkg.mkdir(parents=True)
     # apktool keeps the hidden-API flag, and clinit already has an int put of 1.
-    (pkg / "CarrierConfigManager.smali").write_text(
+    ccm = pkg / "CarrierConfigManager.smali"
+    ccm.write_text(
         ".method static constructor blacklist <clinit>()V\n"
         "    const/4 v2, 0x1\n\n"
         "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
         "    return-void\n.end method\n"
     )
-    (pkg / "CarrierConfigManager$ImsVoice.smali").write_text("")
 
     assert xiaomi._edit_hyperos_carrier_config(str(tmp_path))
-    text = (pkg / "CarrierConfigManager.smali").read_text()
-    assert text.count('"carrier_ussd_method_int"') == 1
-    xiaomi._edit_hyperos_carrier_config(str(tmp_path))
-    assert (pkg / "CarrierConfigManager.smali").read_text() == text
+    text = ccm.read_text()
+    for key in (
+        "carrier_ussd_method_int",
+        "imsvoice.voice_on_default_bearer_supported_bool",
+        "imsvoice.dedicated_bearer_wait_timer_millis_int",
+    ):
+        assert text.index(f'"{key}"') < text.index("return-void")
+    assert text.index("return-void") < text.index(".array-data") < text.index(".end method")
+    assert not xiaomi._edit_hyperos_carrier_config(str(tmp_path))

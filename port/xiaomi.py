@@ -646,71 +646,79 @@ def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     return changed
 
 
+def _carrier_default(put: str, key: str, value: str) -> str:
+    return (
+        "    sget-object v0, Landroid/telephony/CarrierConfigManager;->sDefaults:Landroid/os/PersistableBundle;\n\n"
+        f'    const-string v1, "{key}"\n\n'
+        f"    {value}\n\n"
+        f"    invoke-virtual {{v0, v1, v2}}, Landroid/os/PersistableBundle;->{put}\n\n"
+    )
+
+
+def _hyperos_carrier_defaults() -> str:
+    """USSD over IMS, plus ImsStack's "don't wait for a dedicated bearer"
+    keys: Samsung's radio never reports voice QoS to it, so calls otherwise end
+    with CODE_LOCAL_CALL_RESOURCE_RESERVATION_FAILED. Same values as ColorOS."""
+    boolean = "putBoolean(Ljava/lang/String;Z)V"
+    integer = "putInt(Ljava/lang/String;I)V"
+    out = _carrier_default(integer, "carrier_ussd_method_int", "const/4 v2, 0x1")
+    for key, value in (
+        ("voice_on_default_bearer_supported_bool", 1),
+        ("release_call_on_qos_lost_during_setup_bool", 0),
+        ("wait_qos_for_incoming_invite_without_precondition_bool", 0),
+        ("wait_qos_when_local_precondition_not_supported_bool", 0),
+    ):
+        out += _carrier_default(boolean, f"imsvoice.{key}", f"const/4 v2, 0x{value}")
+    for key in ("dedicated_bearer_wait_timer_millis_int", "policy_on_audio_qos_deactivation_int"):
+        out += _carrier_default(integer, f"imsvoice.{key}", "const/4 v2, 0x0")
+    # LTE, LTE-CA(14), IWLAN and NR: the RAT list the ColorOS config uses.
+    out += _carrier_default(
+        "putIntArray(Ljava/lang/String;[I)V",
+        "imsvoice.rat_condition_for_not_waiting_dedicated_bearer_before_established_int_array",
+        "const/4 v2, 0x4\n\n    new-array v2, v2, [I\n\n    fill-array-data v2, :a52_rats",
+    )
+    return out
+
+
 def _edit_hyperos_carrier_config(out_dir: str) -> bool:
-    """Set USSD-over-IMS and VoLTE QoS defaults in framework.jar
-    CarrierConfigManager for a52sxq ImsStack."""
+    """Set a52sxq ImsStack defaults at the end of
+    CarrierConfigManager.<clinit> in framework.jar, after it merges ImsVoice's."""
     ccm = oplus._find_smali(
         out_dir,
         os.path.join("android", "telephony", "CarrierConfigManager.smali"),
     )
-    ims_voice = oplus._find_smali(
-        out_dir,
-        os.path.join(
-            "android", "telephony", "CarrierConfigManager$ImsVoice.smali"
-        ),
-    )
-    if not ccm or not ims_voice:
+    if not ccm:
         return False
 
-    changed = False
     with open(ccm, "r") as f:
-        ccm_text = f.read()
-    inj_ccm = (
-        "    sget-object v0, Landroid/telephony/CarrierConfigManager;->sDefaults:Landroid/os/PersistableBundle;\n\n"
-        '    const-string v1, "carrier_ussd_method_int"\n\n'
-        "    const/4 v2, 0x1\n\n"
-        "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+        text = f.read()
+    if ":a52_rats" in text:
+        return False
+    # apktool may emit hidden-API flags, e.g. "constructor blacklist <clinit>".
+    clinit = re.search(
+        r"^\.method static constructor [\w\- ]*<clinit>\(\)V$", text, re.M
     )
-    if inj_ccm not in ccm_text:
-        # apktool may emit hidden-API flags, e.g. "constructor blacklist <clinit>".
-        clinit = re.search(
-            r"^\.method static constructor [\w\- ]*<clinit>\(\)V$", ccm_text, re.M
-        )
-        if clinit:
-            clinit_end = ccm_text.find("    return-void\n.end method", clinit.start())
-            if clinit_end != -1:
-                ccm_text = ccm_text[:clinit_end] + inj_ccm + ccm_text[clinit_end:]
-                with open(ccm, "w") as f:
-                    f.write(ccm_text)
-                changed = True
-
-    with open(ims_voice, "r") as f:
-        iv_text = f.read()
-    if "imsvoice.wait_qos_for_incoming_invite_without_precondition_bool" not in iv_text:
-        anchor = "    .line "
-        # Inject before the final return-object v0 in getDefaults()
-        idx = iv_text.rfind("    return-object v0\n")
-        if idx != -1:
-            inj = (
-                '    const-string v1, "imsvoice.voice_qos_precondition_supported_bool"\n\n'
-                "    const/4 v2, 0x1\n\n"
-                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
-                "    const/4 v2, 0x0\n\n"
-                '    const-string v1, "imsvoice.release_call_on_qos_lost_during_setup_bool"\n\n'
-                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
-                '    const-string v1, "imsvoice.wait_qos_for_incoming_invite_without_precondition_bool"\n\n'
-                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
-                '    const-string v1, "imsvoice.wait_qos_when_local_precondition_not_supported_bool"\n\n'
-                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putBoolean(Ljava/lang/String;Z)V\n\n"
-                '    const-string v1, "imsvoice.policy_on_audio_qos_deactivation_int"\n\n'
-                "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
-            )
-            iv_text = iv_text[:idx] + inj + iv_text[idx:]
-            with open(ims_voice, "w") as f:
-                f.write(iv_text)
-            changed = True
-
-    return changed
+    if not clinit:
+        return False
+    end = text.find("    return-void\n", clinit.start())
+    method_end = text.find(".end method", clinit.start())
+    if end == -1 or end > method_end:
+        return False
+    table = (
+        "\n    :a52_rats\n    .array-data 4\n"
+        "        0xd\n        0xe\n        0x12\n        0x14\n"
+        "    .end array-data\n"
+    )
+    text = (
+        text[:end]
+        + _hyperos_carrier_defaults()
+        + text[end:method_end]
+        + table
+        + text[method_end:]
+    )
+    with open(ccm, "w") as f:
+        f.write(text)
+    return True
 
 
 def patch_frameworks(ctx: PatchContext) -> None:
