@@ -1,0 +1,4 @@
+# Only listed apps see the ultrawide, macro and depth cameras. build.prop sets
+# this too, but the value ends up empty at runtime, so set it again from init.
+on post-fs-data && property:ro.product.vendor.device=a52sxq
+    setprop vendor.camera.aux.packagelist com.xiaomi.runin,com.xiaomi.cameratest,com.xiaomi.factory.mmi,org.codeaurora.snapcam,org.lineageos.aperture

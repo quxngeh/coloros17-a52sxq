@@ -1255,6 +1255,15 @@ def _filtered_a52sxq_cil(ctx: PatchContext, stock_root: str | None) -> str:
                 if line.startswith("(allow "):
                     allow_lines.append(line)
 
+    hyperos_path = os.path.join(
+        REPO_ROOT, "device", "a52sxq", "sepolicy", "a52sxq_hyperos_avcs.cil"
+    )
+    if os.path.isfile(hyperos_path):
+        with open(hyperos_path, errors="surrogateescape") as f:
+            allow_lines.extend(
+                line for line in f.read().splitlines() if line.startswith("(allow ")
+            )
+
     seen = set()
     emitted = []
     for line in allow_lines:
