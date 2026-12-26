@@ -8045,3 +8045,62 @@ def test_a52sxq_wallet_quicklaunch_removed(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     props = (repo / "device" / "a52sxq" / "system.prop").read_text()
     assert "persist.sys.pkwallet.support=false" in props
+
+
+def test_a52sxq_weather_wallpaper_fallback(tmp_path):
+    import struct
+    import lz4.frame
+    from port.oplus import _patch_a52sxq_weather_wallpaper
+
+    my_product = tmp_path / "my_product"
+    coz_dir = (
+        my_product
+        / "decouping_wallpaper"
+        / "common"
+        / "wallpaper_group"
+        / "coe2_coz_weather"
+    )
+    coz_dir.mkdir(parents=True)
+    coz_path = coz_dir / "weather.coz2"
+
+    lua_src = (
+        b"function WeatherEntry:onStart(sys)\n"
+        b"    for i = 1, #pending do\n"
+        b"        local item = pending[i]\n"
+        b"        self:_handleEvent(item.sys, item.event)\n"
+        b"    end\n"
+        b"end\n"
+    )
+    archive = (
+        b"L4D1"
+        + struct.pack("<I", 1)
+        + struct.pack("<II", len(b"script/WeatherEntry.lua"), len(lua_src))
+        + b"script/WeatherEntry.lua"
+        + lua_src
+    )
+    coz_bytes = (
+        b"COZ2\x01\x00\x00\x00"
+        + struct.pack("<I", len(archive))
+        + lz4.frame.compress(archive)
+    )
+    coz_path.write_bytes(coz_bytes)
+
+    messages = []
+    ctx = PatchContext(
+        partition_dirs={"my_product": str(my_product)},
+        image_files={},
+        log=messages.append,
+    )
+    _patch_a52sxq_weather_wallpaper(ctx)
+    assert any("Patched weather.coz2" in m for m in messages)
+
+    raw_after = coz_path.read_bytes()
+    assert raw_after[:8] == b"COZ2\x01\x00\x00\x00"
+    dec_after = lz4.frame.decompress(raw_after[12:])
+    assert b"onStart fallback layout 1080x2400" in dec_after
+    assert b"weatherModule:layout(sysInfo)" in dec_after
+
+    # Idempotent on second run
+    messages.clear()
+    _patch_a52sxq_weather_wallpaper(ctx)
+    assert messages == []

@@ -11636,5 +11636,108 @@ def after_rom_patches(ctx: PatchContext) -> None:
     _patch_a52sxq_carrier_config(ctx)
     _install_a52sxq_ringtones(ctx)
     _fix_oplus_opex_avbkey(ctx)
+    _patch_a52sxq_weather_wallpaper(ctx)
     _apply_a52sxq_device_info(ctx)
     _apply_a52sxq_identity(ctx)
+
+
+_WEATHER_ONSTART_ANCHOR = (
+    b"    for i = 1, #pending do\n"
+    b"        local item = pending[i]\n"
+    b"        self:_handleEvent(item.sys, item.event)\n"
+    b"    end\n"
+    b"end"
+)
+
+_WEATHER_ONSTART_FALLBACK = (
+    b"    for i = 1, #pending do\n"
+    b"        local item = pending[i]\n"
+    b"        self:_handleEvent(item.sys, item.event)\n"
+    b"    end\n"
+    b"    if self.screenInfo == nil then\n"
+    b"        local baseWidth = 1080.0\n"
+    b"        local baseHeight = 2400.0\n"
+    b"        local size = COE.Vector2f(baseWidth, baseHeight)\n"
+    b"        local sysInfo = {\n"
+    b"            screenRatio = 1.0,\n"
+    b"            sys = sys,\n"
+    b"            size = size,\n"
+    b"            baseWidth = baseWidth,\n"
+    b"            baseHeight = baseHeight,\n"
+    b"            orthoScale = 1.0,\n"
+    b"        }\n"
+    b"        self.screenInfo = sysInfo\n"
+    b"        weatherModule:layout(sysInfo)\n"
+    b"        COE.LOGI(TAG, 'onStart fallback layout 1080x2400')\n"
+    b"        CameraFsmManager.preparePostDrawNextUpdate()\n"
+    b"        DrawingSession.postDraw()\n"
+    b"    end\n"
+    b"end"
+)
+
+
+def _patch_a52sxq_weather_wallpaper(ctx: PatchContext) -> None:
+    """Ensure WeatherEntry:onStart lays out FBOs when surface matches 1080x2400."""
+    my_product = ctx.partition_dirs.get("my_product")
+    if not my_product:
+        return
+    coz_path = os.path.join(
+        my_product,
+        "decouping_wallpaper",
+        "common",
+        "wallpaper_group",
+        "coe2_coz_weather",
+        "weather.coz2",
+    )
+    if not os.path.isfile(coz_path):
+        return
+
+    import lz4.frame
+
+    with open(coz_path, "rb") as f:
+        raw = f.read()
+    if len(raw) <= 12 or raw[:4] != b"COZ2":
+        ctx.log(f"[oplus] Skipping unexpected weather.coz2 header: {coz_path}")
+        return
+
+    dec = lz4.frame.decompress(raw[12:])
+    if len(dec) < 8 or dec[:4] != b"L4D1":
+        ctx.log(f"[oplus] Skipping unexpected weather.coz2 archive: {coz_path}")
+        return
+
+    count = struct.unpack("<I", dec[4:8])[0]
+    off = 8
+    entries: list[list[bytes]] = []
+    for _ in range(count):
+        plen, dlen = struct.unpack("<II", dec[off : off + 8])
+        off += 8
+        p = dec[off : off + plen]
+        off += plen
+        d = dec[off : off + dlen]
+        off += dlen
+        entries.append([p, d])
+
+    patched = False
+    for entry in entries:
+        if entry[0] == b"script/WeatherEntry.lua":
+            if b"onStart fallback layout 1080x2400" in entry[1]:
+                return
+            if _WEATHER_ONSTART_ANCHOR not in entry[1]:
+                ctx.log("[oplus] WeatherEntry.lua anchor not found; skipping weather.coz2")
+                return
+            entry[1] = entry[1].replace(_WEATHER_ONSTART_ANCHOR, _WEATHER_ONSTART_FALLBACK, 1)
+            patched = True
+            break
+
+    if not patched:
+        ctx.log("[oplus] WeatherEntry.lua not found in weather.coz2; skipping")
+        return
+
+    buf = bytearray(b"L4D1") + struct.pack("<I", len(entries))
+    for p, d in entries:
+        buf += struct.pack("<II", len(p), len(d)) + p + d
+
+    comp = lz4.frame.compress(bytes(buf), compression_level=lz4.frame.COMPRESSIONLEVEL_MAX)
+    with open(coz_path, "wb") as f:
+        f.write(raw[:8] + struct.pack("<I", len(buf)) + comp)
+    ctx.log("[oplus] Patched weather.coz2 (WeatherEntry.lua 1080x2400 layout fallback)")
