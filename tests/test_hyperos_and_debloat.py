@@ -529,6 +529,9 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
 
     system_root = tmp_path / "unpacked" / "system" / "system"
     system_root.mkdir()
+    # The HyperOS donor ships 32-bit libraries.
+    (system_root / "lib").mkdir()
+    (system_root / "lib" / "libandroid.so").write_text("")
     (system_root / "build.prop").write_text(
         "ro.system.build.version.sdk=37\n"
         "ro.system.build.version.release=17\n"

@@ -597,7 +597,9 @@ def apply_a52sxq_patches(
     if permissive:
         binary.patch_init(ctx)
     pipeline.detect_64bit_only(ctx)
-    oplus._install_arm32_vendor_hal(ctx)
+    if ctx.rom_type not in (*HONOR_ROM_TYPES, "originos"):
+        # Honor and vivo install their own 32-bit runtime.
+        oplus._install_arm32_vendor_hal(ctx)
     pipeline.determine_treble_compatibility(ctx)
     pipeline.clean_build_props(ctx)
     pipeline.strip_reboot_on_failure(ctx)
