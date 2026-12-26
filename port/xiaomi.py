@@ -665,28 +665,22 @@ def _edit_hyperos_carrier_config(out_dir: str) -> bool:
     changed = False
     with open(ccm, "r") as f:
         ccm_text = f.read()
-    ussd_re = re.compile(
-        r'(    const-string v1, "carrier_ussd_method_int"\n\n'
-        r'    invoke-virtual \{v0, v1, )(v\d+)(\}, Landroid/os/PersistableBundle;->putInt\(Ljava/lang/String;I\)V\n)'.replace(r"\},", r"\}")
-    )
-    # Match exact register used for 0 (e.g. v4)
-    ussd_pattern = re.compile(
-        r'(    const-string v1, "carrier_ussd_method_int"\n\n'
-        r"    invoke-virtual \{v0, v1, )v\d+(\}, Landroid/os/PersistableBundle;->putInt\(Ljava/lang/String;I\)V)"
-    )
-    if 'const/4 v2, 0x1\n\n    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V' not in ccm_text:
-        new_ccm, count = ussd_pattern.subn(
-            r"\g<1>v2\g<2>", ccm_text, count=1
-        )
-        if count:
-            new_ccm = new_ccm.replace(
-                '    const-string v1, "carrier_ussd_method_int"\n\n',
-                '    const-string v1, "carrier_ussd_method_int"\n\n    const/4 v2, 0x1\n\n',
-                1,
-            )
-            with open(ccm, "w") as f:
-                f.write(new_ccm)
-            changed = True
+    clinit_marker = "    const/4 v2, 0x1\n\n    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V"
+    if clinit_marker not in ccm_text:
+        clinit_start = ccm_text.find(".method static constructor <clinit>()V")
+        if clinit_start != -1:
+            clinit_end = ccm_text.find("    return-void\n.end method", clinit_start)
+            if clinit_end != -1:
+                inj_ccm = (
+                    "    sget-object v0, Landroid/telephony/CarrierConfigManager;->sDefaults:Landroid/os/PersistableBundle;\n\n"
+                    '    const-string v1, "carrier_ussd_method_int"\n\n'
+                    "    const/4 v2, 0x1\n\n"
+                    "    invoke-virtual {v0, v1, v2}, Landroid/os/PersistableBundle;->putInt(Ljava/lang/String;I)V\n\n"
+                )
+                ccm_text = ccm_text[:clinit_end] + inj_ccm + ccm_text[clinit_end:]
+                with open(ccm, "w") as f:
+                    f.write(ccm_text)
+                changed = True
 
     with open(ims_voice, "r") as f:
         iv_text = f.read()
