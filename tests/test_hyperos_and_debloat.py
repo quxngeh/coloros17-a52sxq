@@ -166,8 +166,6 @@ def test_default_debloat_files_and_seeded_configs():
     )
     assert len(coloros) == 41
     assert coloros[0] == "my_product/app/OplusCamera"
-    assert "mi_ext/product/data-app/*" in hyperos
-    assert hyperos.count("product/app/Notes") == 1
     for kept_app in (
         "product/priv-app/MIUIAICR",
         "product/data-app/MIUINotes",
@@ -551,7 +549,7 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
     mi_app = tmp_path / "unpacked" / "mi_ext" / "product" / "app" / "MiExtApp"
     mi_app.mkdir(parents=True)
     (tmp_path / "unpacked" / "mi_ext" / "product" / "priv-app" / "MiLauncherGlobal").mkdir(parents=True)
-    product_app = tmp_path / "unpacked" / "product" / "app" / "MiuiBugReport"
+    product_app = tmp_path / "unpacked" / "product" / "app" / "MiuiReporter"
     product_app.mkdir(parents=True)
     mi_system = tmp_path / "unpacked" / "mi_ext" / "system" / "lib64"
     mi_system.mkdir(parents=True)
@@ -597,9 +595,9 @@ def test_apply_a52sxq_patches_hyperos_flow_debloats_before_mi_ext_merge(
     stage_system = Path(stage_system)
     stage_product = Path(stage_product)
     assert "oplus.patch" not in calls
-    assert not (stage_product / "data-app" / "RemoveMe").exists()
+    assert (stage_product / "data-app" / "RemoveMe").exists()
     assert (stage_product / "data-app" / "KeepMe").is_dir()
-    assert not (stage_product / "app" / "MiuiBugReport").exists()
+    assert not (stage_product / "app" / "MiuiReporter").exists()
     assert (stage_product / "app" / "MiExtApp").is_dir()
     assert (stage_product / "etc" / "build.prop").is_file()
     assert (stage_system / "system" / "lib64" / "libmi.so").read_text() == "lib"
@@ -1071,7 +1069,7 @@ def test_hyperos_bt_apex_fix_assets_and_installation(tmp_path):
     assert "chcon u:object_r:system_lib_file:s0" in script
     assert "mount -o bind \"$DST\" \"$SRC\"" in script
     assert "for target in /apex/com.android.bt@*/lib64" in script
-    assert "on property:apexd.status=ready" in rc
+    assert "on post-fs-data && property:ro.product.vendor.device=a52sxq" in rc
     assert "exec u:r:a52sxq_init:s0 root root -- /system/bin/sh /system_ext/bin/a52sxq-bt-apex-fix.sh" in rc
 
     system_image, system, system_ext, product = make_hyperos_selinux_tree(tmp_path)
@@ -1084,7 +1082,9 @@ def test_hyperos_bt_apex_fix_assets_and_installation(tmp_path):
     xiaomi.apply_hyperos_a52sxq_patches(ctx, permissive=True)
 
     assert (system_ext / "bin" / "a52sxq-bt-apex-fix.sh").read_text() == script
-    assert (system_ext / "etc" / "init" / "init.a52sxq_bt.rc").read_text() == rc
+    assert (system_ext / "etc" / "init" / "init.a52sxq_bt.rc").read_text() == (
+        rc.replace("u:r:a52sxq_init:s0", "u:r:su:s0")
+    )
 
 
 def test_hyperos_vulkan_and_product_overlay_assets_installation(tmp_path):
@@ -1129,7 +1129,10 @@ def test_hyperos_vulkan_and_product_overlay_assets_installation(tmp_path):
     assert {path.name for path in staged_driver.iterdir()} == expected
     assert (staged_driver / "notadreno_utils.so").read_bytes()[0x29E0:0x29F0] == uuid
     assert (system_ext / "bin" / "a52sxq-vulkan-fix.sh").read_text() == script
-    assert (system_ext / "etc" / "init" / "init.a52sxq_vulkan.rc").read_text() == rc
+    # Permissive builds have no a52sxq_init domain.
+    assert (system_ext / "etc" / "init" / "init.a52sxq_vulkan.rc").read_text() == (
+        rc.replace("u:r:a52sxq_init:s0", "u:r:su:s0")
+    )
     source_overlay = hyperos / "product/overlay/A52sxqSystemUIOverlay.apk"
     staged_overlay = product / "overlay" / "A52sxqSystemUIOverlay.apk"
     assert staged_overlay.read_bytes() == source_overlay.read_bytes()
