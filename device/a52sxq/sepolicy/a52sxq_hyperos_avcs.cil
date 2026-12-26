@@ -339,3 +339,12 @@
 (allow system_server vendor_camera_prop (file (read)))
 (allow toolbox toolbox (capability (kill)))
 (allow updater vendor_dpmtcm_socket (sock_file (write)))
+; Xiaomi's apps read these to find the hardware (under-display fingerprint,
+; aux cameras, audio features). Without it they fall back to defaults.
+(allow coredomain vendor_default_prop (file (getattr map open read)))
+(allow coredomain vendor_system_prop (file (getattr map open read)))
+(allow coredomain vendor_audio_prop (file (getattr map open read)))
+(allow coredomain vendor_camera_prop (file (getattr map open read)))
+(allow coredomain vendor_afp_prop (file (getattr map open read)))
+(allow coredomain vendor_turbosched_prop (file (getattr map open read)))
+(allow coredomain vendor_frc_prop (file (getattr map open read)))
