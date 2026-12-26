@@ -582,6 +582,56 @@ _HYPEROS_FP_EXT_SMALI = """.class public Lcom/android/server/biometrics/sensors/
 """
 
 
+def _inject_hyperos_fod_cleanup(aidl_dir: str) -> bool:
+    """Drops the FOD illumination when a fingerprint client ends. Without this
+    the white spot stays on screen until the next touch."""
+    call = (
+        "    invoke-static {}, Lcom/android/server/biometrics/sensors/"
+        "fingerprint/aidl/A52sxqUdfpsHelper;->forceCleanup()V\n"
+    )
+    hooks = {
+        "FingerprintEnrollClient.smali": [
+            ("stopHalOperation()V", call),
+            ("onError(II)V", call),
+            # p2 is the number of captures still needed.
+            (
+                "onEnrollResult(Landroid/hardware/biometrics/BiometricAuthenticator$Identifier;I)V",
+                "    if-nez p2, :cond_a52_fod\n\n" + call + "\n    :cond_a52_fod\n",
+            ),
+        ],
+        "FingerprintAuthenticationClient.smali": [
+            ("stopHalOperation()V", call),
+            ("onError(II)V", call),
+            # p2 is true on a match.
+            (
+                "onAuthenticated(Landroid/hardware/biometrics/BiometricAuthenticator$Identifier;ZLjava/util/ArrayList;)V",
+                "    if-eqz p2, :cond_a52_fod\n\n" + call + "\n    :cond_a52_fod\n",
+            ),
+        ],
+    }
+    changed = False
+    for filename, methods in hooks.items():
+        path = os.path.join(aidl_dir, filename)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "r") as f:
+            text = f.read()
+        if "A52sxqUdfpsHelper;->forceCleanup()V" in text:
+            continue
+        for signature, code in methods:
+            text, count = re.subn(
+                r"(^\.method [^\n]*" + re.escape(signature) + r"\n\s*\.(?:locals|registers) \d+\n)",
+                lambda m: m.group(1) + "\n" + code,
+                text,
+                count=1,
+                flags=re.M,
+            )
+            changed = changed or bool(count)
+        with open(path, "w") as f:
+            f.write(text)
+    return changed
+
+
 def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
     """Install A52sxqUdfpsHelper + A52sxqFodWake into HyperOS FingerprintProvider."""
     provider = oplus._find_smali(
@@ -625,6 +675,7 @@ def _patch_hyperos_udfps_bridge(out_dir: str) -> bool:
             with open(target, "w") as f:
                 f.write(content)
             changed = True
+    changed = _inject_hyperos_fod_cleanup(aidl_dir) or changed
 
     with open(provider, "r") as f:
         text = f.read()
@@ -1079,6 +1130,13 @@ def _apply_hyperos_device_props(ctx: PatchContext) -> None:
         "ro.hardware.fp.fod=true",
         "persist.vendor.sys.fp.fod.location.X_Y=421,2018",
         "persist.vendor.sys.fp.fod.size.width_height=238,238",
+        # Makes MiuiSystemUI skip its full-screen "hbm_overlay" dim layer, which
+        # also darkened the FOD spot. A52sxqUdfpsHelper owns panel HBM.
+        "ro.vendor.localhbm.enable=true",
+        # Only listed apps see the ultrawide, macro and depth cameras. This is
+        # Xiaomi's list plus Aperture.
+        "vendor.camera.aux.packagelist=com.xiaomi.runin,com.xiaomi.cameratest,"
+        "com.xiaomi.factory.mmi,org.codeaurora.snapcam,org.lineageos.aperture",
     ]
     count = _set_props_dedup(os.path.join(ctx.system_root(), "build.prop"), lines)
     ctx.log(f"Applied {count} HyperOS a52sxq device properties")

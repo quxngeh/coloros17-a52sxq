@@ -6553,3 +6553,16 @@ def test_hyperos_qti_ims_ext_retry_removed_without_line_numbers(tmp_path):
     text = smali.read_text()
     assert "sendEmptyMessageDelayed" not in text
     assert ":cond_0" in text
+
+
+def test_hyperos_fod_cleanup_hooks_fingerprint_clients(tmp_path):
+    from port import xiaomi
+
+    client = tmp_path / "FingerprintEnrollClient.smali"
+    client.write_text(
+        ".method protected stopHalOperation()V\n    .locals 1\n\n    return-void\n.end method\n"
+    )
+
+    assert xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
+    assert "forceCleanup()V" in client.read_text()
+    assert not xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
