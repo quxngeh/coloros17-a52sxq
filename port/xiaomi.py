@@ -815,7 +815,7 @@ def _edit_hyperos_carrier_config(out_dir: str) -> bool:
 
 
 def patch_frameworks(ctx: PatchContext) -> None:
-    if ctx.rom_type not in ("miui", "hyperos"):
+    if ctx.rom_type not in ("miui", "hyperos", "magicos", "harmonyos", "emui"):
         return
 
     system_ext = ctx.partition_dirs.get("system_ext")

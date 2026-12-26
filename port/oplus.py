@@ -2099,6 +2099,10 @@ def _install_a52sxq_ims_and_nfc(
             "Installed a52sxq IMS stack (ImsStack, ImsMediaService, Iwlan)"
         )
 
+    # Honor ships an extended INfcAdapter and its matching JNI libraries.
+    if ctx.rom_type == "magicos":
+        return
+
     nfc_apk = os.path.join(
         stock_root, "nfc", "priv-app", "NfcNci", "NfcNci.apk"
     )

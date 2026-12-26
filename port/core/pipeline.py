@@ -207,15 +207,45 @@ def patch_selinux(ctx: PatchContext) -> None:
 
 
 def add_64bit_props(ctx: PatchContext) -> None:
-    system = ctx.system_root()
-    build_prop_path = os.path.join(system, "build.prop")
+    keys = (
+        "dalvik.vm.dex2oat64.enabled",
+        "ro.zygote",
+        "ro.product.cpu.abilist",
+        "ro.product.cpu.abilist32",
+        "ro.product.cpu.abilist64",
+    )
+    values = (
+        "dalvik.vm.dex2oat64.enabled=true",
+        "ro.zygote=zygote64",
+        "ro.product.cpu.abilist=arm64-v8a",
+        "ro.product.cpu.abilist32=",
+        "ro.product.cpu.abilist64=arm64-v8a",
+    )
+    prop_paths = [os.path.join(ctx.system_root(), "build.prop")]
+    product = ctx.partition_dirs.get("product")
+    if product:
+        prop_paths.append(os.path.join(product, "etc", "build.prop"))
 
-    fsops.append_text(build_prop_path, "\n# 64-bit only workaround")
-    fsops.append_text(build_prop_path, "dalvik.vm.dex2oat64.enabled=true")
-    fsops.append_text(build_prop_path, "ro.zygote=zygote64")
-    fsops.append_text(build_prop_path, "ro.product.cpu.abilist=arm64-v8a")
-    fsops.append_text(build_prop_path, "ro.product.cpu.abilist32=")
-    fsops.append_text(build_prop_path, "ro.product.cpu.abilist64=arm64-v8a")
+    for build_prop_path in prop_paths:
+        for key in keys:
+            fsops.drop_lines(build_prop_path, rf"^{key.replace('.', r'\.')}=")
+        fsops.append_text(build_prop_path, "\n# 64-bit only workaround")
+        for line in values:
+            fsops.append_text(build_prop_path, line)
+
+    if product:
+        rc_path = os.path.join(
+            product, "etc", "init", "init.a52sxq_64bit.rc"
+        )
+        fsops.mkdirp(os.path.dirname(rc_path))
+        with open(rc_path, "w", encoding="utf-8") as stream:
+            stream.write(
+                "service boringssl_self_test32_vendor /system/bin/true\n"
+                "    override\n"
+                "    oneshot\n"
+                "    user root\n"
+            )
+        os.chmod(rc_path, 0o644)
 
 
 def clean_build_props(ctx: PatchContext) -> None:

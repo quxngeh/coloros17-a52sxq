@@ -4,7 +4,7 @@ from typing import Literal
 
 from .context import PatchContext
 from .properties import SettingsProp
-from port import oplus, xiaomi
+from port import huawei, oplus, xiaomi
 
 HookName = Literal[
     "copy_vendor_files",
@@ -21,6 +21,9 @@ VENDORS: dict[str, ModuleType] = {
     "coloros": oplus,
     "hyperos": xiaomi,
     "miui": xiaomi,
+    "magicos": huawei,
+    "harmonyos": huawei,
+    "emui": huawei,
 }
 
 

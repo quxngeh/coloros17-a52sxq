@@ -1,0 +1,38 @@
+# MagicOS / HarmonyOS / EMUI debloat list for the direct a52sxq port.
+# Entries are relative to the folded system image unless they start with
+# product/ (the real product partition). Honor product_h content is folded
+# into /product_h inside system.img before debloating.
+
+# Honor China region apps
+product_h/region_comm/china/app/VoiceEngine
+product_h/region_comm/china/app/VisionEngine
+product_h/region_comm/china/app/MagicHome
+product_h/region_comm/china/app/HnHealthApp
+product_h/region_comm/china/app/HnOffice
+product_h/region_comm/china/app/HnCamera2
+product_h/region_comm/china/app/HnRecordAssistant
+product_h/region_comm/china/app/HnRoamingRed
+product_h/region_comm/china/app/HnReaderDz
+product_h/region_comm/china/app/NewCallSdk
+
+# system/priv-app
+system/priv-app/MagicVoice
+system/priv-app/HnVideoEditor
+system/priv-app/HnNotePad
+system/priv-app/HiBoard
+system/priv-app/GameCenter
+system/priv-app/MicrosoftYourPhoneCompanion
+system/priv-app/GameAssistant
+system/priv-app/HonorLens
+system/priv-app/HonorWallet
+system/priv-app/HnDetectRepair
+system/priv-app/HnCollectCenter
+
+# system/app
+system/app/HnMusicCloudmusic
+system/app/BaiduInput_for_Honor
+system/app/HnVideoYouku
+system/app/HihonorAssistant
+system/app/SpeechServicesByGoogle
+system/app/HonorChoice
+system/app/HihonorAwareness

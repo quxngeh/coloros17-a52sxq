@@ -456,6 +456,7 @@ def test_cli_debloat_args_and_output_naming(monkeypatch, tmp_path):
     rc = cli.main([
         "firmware.zip",
         str(out),
+        "--work-dir", str(tmp_path / "work"),
         "--no-bundle",
         "--debloat-file",
         "custom.txt",
@@ -481,6 +482,13 @@ def test_hyperos_output_zip_and_installer_header():
     assert cli._default_output_zip(
         "", "20261214", rom_type="hyperos", hyperos_version="OS4.0.1"
     ) == os.path.join("out", "HyperOS-4.0.1-a52sxq-20261214.zip")
+    assert cli._default_output_zip(
+        "",
+        "20261214",
+        rom_type="hyperos",
+        hyperos_version="OS4.0.1",
+        donor_model="Redmi Note 14",
+    ) == os.path.join("out", "HyperOS-4.0.1-Redmi-Note-14-a52sxq-20261214.zip")
     assert cli._default_output_zip(
         "PKX110_17.0.1.201(CN01)", "20261214"
     ) == os.path.join("out", "ColorOS-CN-17.0.1-a52sxq-20261214.zip")

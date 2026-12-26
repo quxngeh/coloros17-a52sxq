@@ -16,7 +16,12 @@ def default_log(message: str) -> None:
 
 
 def default_debloat_file(rom_type: str) -> str:
-    name = "hyperos" if rom_type in ("hyperos", "miui") else "coloros"
+    if rom_type in ("magicos", "harmonyos", "emui"):
+        name = "magicos"
+    elif rom_type in ("hyperos", "miui"):
+        name = "hyperos"
+    else:
+        name = "coloros"
     return os.path.join(CONFIGS_DIR, f"debloat_{name}.txt")
 
 
@@ -56,6 +61,10 @@ def resolve_debloat_path(
         return os.path.join(stage_system, "system", entry[len("system/"):])
     if entry.startswith("mi_ext/"):
         return os.path.join(stage_system, "mi_ext", entry[len("mi_ext/"):])
+    for partition in ("product_h", "hw_product", "preas", "preavs", "cust"):
+        prefix = partition + "/"
+        if entry.startswith(prefix):
+            return os.path.join(stage_system, partition, entry[len(prefix):])
     return os.path.join(stage_system, entry)
 
 
