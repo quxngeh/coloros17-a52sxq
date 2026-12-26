@@ -88,9 +88,12 @@ pm enable com.android.vending 2>/dev/null || true
 # Preinstalled Google apps: enable + make Gboard the default IME
 pm enable com.google.android.inputmethod.latin 2>/dev/null || true
 pm enable com.android.chrome 2>/dev/null || true
-if pm path com.google.android.inputmethod.latin >/dev/null 2>&1; then
+# Set once, so a keyboard the user picks later survives reboots.
+if pm path com.google.android.inputmethod.latin >/dev/null 2>&1 \
+    && [ "$(/system/bin/settings get global a52sxq_default_ime_set)" != "1" ]; then
     ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
-    ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null || true
+    ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME 2>/dev/null \
+        && /system/bin/settings put global a52sxq_default_ime_set 1
 fi
 
 # Google Quick Share receive surface + QS tile
