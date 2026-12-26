@@ -1177,10 +1177,9 @@ def _apply_hyperos_device_props(ctx: PatchContext) -> None:
         # Makes MiuiSystemUI skip its full-screen "hbm_overlay" dim layer, which
         # also darkened the FOD spot. A52sxqUdfpsHelper owns panel HBM.
         "ro.vendor.localhbm.enable=true",
-        # Only listed apps see the ultrawide, macro and depth cameras. This is
-        # Xiaomi's list plus Aperture.
-        "vendor.camera.aux.packagelist=com.xiaomi.runin,com.xiaomi.cameratest,"
-        "com.xiaomi.factory.mmi,org.codeaurora.snapcam,org.lineageos.aperture",
+        # Only listed apps see the ultrawide, macro and depth cameras. Values
+        # over 91 characters are rejected.
+        "vendor.camera.aux.packagelist=org.codeaurora.snapcam,org.lineageos.aperture",
     ]
     count = _set_props_dedup(os.path.join(ctx.system_root(), "build.prop"), lines)
     ctx.log(f"Applied {count} HyperOS a52sxq device properties")

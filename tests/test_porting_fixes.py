@@ -6595,3 +6595,13 @@ def test_hyperos_udfps_spot_corners_are_shaded():
     assert "->shadeSpotCorners(Landroid/graphics/Canvas;)V" in helper
     assert ".method private static shadeSpotCorners" in helper
     assert "shadeSpotCorners" not in oplus._A52SXQ_UDFPS_HELPER_SMALI
+
+
+def test_hyperos_aux_camera_list_fits_a_property():
+    import re
+
+    path = "device/a52sxq/hyperos/system_ext/etc/init/a52sxq_camera.rc"
+    with open(path) as f:
+        value = re.search(r"setprop vendor\.camera\.aux\.packagelist (\S+)", f.read())[1]
+    assert "org.lineageos.aperture" in value.split(",")
+    assert len(value) <= 91
