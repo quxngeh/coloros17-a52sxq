@@ -1730,7 +1730,7 @@ else
   [ "$CUR_SUM" = "{old_sha}" ] || abort "{part} base mismatch (expected {old_sha}, got $CUR_SUM)"
   OUT_IMG="$STAGE_DIR/delta_{part}.img"
   rm -f "$OUT_IMG"
-  unzip -p "$ZIPFILE" deltas/{part}.xdelta | "$XDELTA3" -d -f -s "$DEV" - "$OUT_IMG" || abort "xdelta3 failed for {part}"
+  unzip -p "$ZIPFILE" deltas/{part}.xdelta | "$XDELTA3" -d -c -s "$DEV" > "$OUT_IMG" || abort "xdelta3 failed for {part}"
   NEW_SUM=$(sha256sum "$OUT_IMG" | cut -d' ' -f1)
   [ "$NEW_SUM" = "{new_sha}" ] || abort "{part} patched SHA-256 mismatch"
   $LPTOOLS unmap {part} 2>/dev/null
@@ -1869,7 +1869,7 @@ def build_delta_twrp_zip(
             delta_p = os.path.join(work_dir, f"{part}.xdelta")
             log(f"Generating xdelta3 patch for {part}.img...")
             res = subprocess.run(
-                [xdelta_host, "-e", "-f", "-s", old_p, new_p, delta_p],
+                [xdelta_host, "-e", "-S", "djw", "-f", "-s", old_p, new_p, delta_p],
                 capture_output=True,
                 text=True,
             )
