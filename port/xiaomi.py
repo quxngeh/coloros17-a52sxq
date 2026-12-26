@@ -160,9 +160,11 @@ def _ensure_device_features_xml(ctx: PatchContext) -> None:
         b'<integer name="defaultFps">120</integer>',
         1,
     )
+    # Makes Settings request a hardware auth token after the PIN check and pass
+    # it to FaceManager. Without it ParanoidSense rejects enrolment.
     data = data.replace(
-        b'<bool name="support_tee_face_unlock">true</bool>',
         b'<bool name="support_tee_face_unlock">false</bool>',
+        b'<bool name="support_tee_face_unlock">true</bool>',
         1,
     )
     with open(target, "wb") as stream:

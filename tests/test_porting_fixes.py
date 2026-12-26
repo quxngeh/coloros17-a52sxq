@@ -6566,3 +6566,23 @@ def test_hyperos_fod_cleanup_hooks_fingerprint_clients(tmp_path):
     assert xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
     assert "forceCleanup()V" in client.read_text()
     assert not xiaomi._inject_hyperos_fod_cleanup(str(tmp_path))
+
+
+def test_hyperos_a52sxq_device_features_enable_tee_face_unlock(tmp_path):
+    from port import xiaomi
+
+    features = tmp_path / "etc" / "device_features"
+    features.mkdir(parents=True)
+    (features / "fuxi.xml").write_text(
+        '<features>\n<bool name="support_tee_face_unlock">false</bool>\n</features>\n'
+    )
+
+    class Ctx:
+        partition_dirs = {"product": str(tmp_path)}
+
+        def log(self, message):
+            pass
+
+    xiaomi._ensure_device_features_xml(Ctx())
+    text = (features / "a52sxq.xml").read_text()
+    assert '<bool name="support_tee_face_unlock">true</bool>' in text
